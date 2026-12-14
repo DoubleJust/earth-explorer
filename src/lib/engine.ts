@@ -63,6 +63,9 @@ const TERRAIN_ATTRIBUTION =
 const ESRI_ATTRIBUTION =
   'Imagery © <a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noopener">Esri</a>, Maxar, Earthstar Geographics';
 
+/** 判斷「點兩下」的時間窗：點一下後等這麼久沒有第二下，才當成查詢地點 */
+const DOUBLE_TAP_MS = 300;
+
 /** 地名優先顯示繁體中文 → 中文 → 當地名稱 */
 const LOCAL_NAME = ['coalesce', ['get', 'name:zh-Hant'], ['get', 'name:zh'], ['get', 'name']];
 
@@ -124,6 +127,9 @@ export class EarthEngine {
   private firstLoadDone = false;
   private destroyed = false;
   private suppressClickUntil = 0;
+  /** 點一下後等一下才查詢；這段時間內又點了（點兩下放大）就取消 */
+  private pendingClick = 0;
+  private lastClickAt = 0;
   private lastErrorAt = new Map<string, number>();
   private markerViews = new Map<string, { marker: MlMarker; el: HTMLElement; color: string; name: string; selected: boolean }>();
   private pickMarker: MlMarker;
@@ -169,6 +175,16 @@ export class EarthEngine {
     map.on('wheel', stopRotate);
 
     map.on('click', (e) => this.handleClick(e));
+    // 第二下按下去就代表是「點兩下放大」或「點兩下後拖曳縮放」，取消剛才那一下的查詢
+    const cancelPendingClick = () => {
+      if (this.pendingClick) {
+        clearTimeout(this.pendingClick);
+        this.pendingClick = 0;
+      }
+    };
+    map.on('touchstart', cancelPendingClick);
+    map.on('mousedown', cancelPendingClick);
+    map.on('dblclick', cancelPendingClick);
     map.on('mousemove', (e) => this.handleMove(e));
     map.on('mouseout', () => this.events.onCursor?.(null));
     map.on('render', () => {
@@ -362,8 +378,23 @@ export class EarthEngine {
 
   private handleClick(e: MapMouseEvent) {
     if (performance.now() < this.suppressClickUntil) return;
+    // 點兩下的第二下也會觸發 click（iPhone 不一定送 dblclick）：直接忽略
+    const now = performance.now();
+    const isSecondTap = now - this.lastClickAt < DOUBLE_TAP_MS + 100;
+    this.lastClickAt = isSecondTap ? 0 : now;
+    if (isSecondTap) {
+      clearTimeout(this.pendingClick);
+      this.pendingClick = 0;
+      return;
+    }
     const p = this.pointToGeo(e.point.x, e.point.y);
-    if (p) this.events.onGlobeClick?.(p, this.getCameraState().height);
+    if (!p) return;
+    const height = this.getCameraState().height;
+    clearTimeout(this.pendingClick);
+    this.pendingClick = window.setTimeout(() => {
+      this.pendingClick = 0;
+      if (!this.destroyed) this.events.onGlobeClick?.(p, height);
+    }, DOUBLE_TAP_MS);
   }
 
   private handleMove(e: MapMouseEvent) {
@@ -590,6 +621,7 @@ export class EarthEngine {
   destroy() {
     this.destroyed = true;
     this.attribObserver?.disconnect();
+    clearTimeout(this.pendingClick);
     cancelAnimationFrame(this.rotateFrame);
     cancelAnimationFrame(this.cursorFrame);
     this.map.remove();
