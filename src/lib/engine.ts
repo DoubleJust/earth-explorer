@@ -129,6 +129,7 @@ export class EarthEngine {
   private pickMarker: MlMarker;
   private meMarker: MlMarker;
   private heightTiles = new Map<string, Promise<Uint8ClampedArray | null>>();
+  private attribObserver?: ResizeObserver;
 
   constructor(container: HTMLElement, events: EngineEvents) {
     this.events = events;
@@ -147,6 +148,15 @@ export class EarthEngine {
     const map = this.map;
     if (import.meta.env.DEV) (window as unknown as { __earth: EarthEngine }).__earth = this;
     map.getCanvas().addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // 版權標示（OpenStreetMap 等）依授權必須看得到：把它的高度告訴狀態列，讓狀態列停在它上面
+    const attrib = container.querySelector<HTMLElement>('.maplibregl-ctrl-bottom-right');
+    if (attrib) {
+      this.attribObserver = new ResizeObserver(() => {
+        document.documentElement.style.setProperty('--attrib-h', `${attrib.offsetHeight}px`);
+      });
+      this.attribObserver.observe(attrib);
+    }
 
     const stopRotate = (e: { originalEvent?: Event }) => {
       if (this.autoRotate && e.originalEvent) {
@@ -579,6 +589,7 @@ export class EarthEngine {
 
   destroy() {
     this.destroyed = true;
+    this.attribObserver?.disconnect();
     cancelAnimationFrame(this.rotateFrame);
     cancelAnimationFrame(this.cursorFrame);
     this.map.remove();
