@@ -12,9 +12,13 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { HOME_VIEW, IS_MOBILE, URLS } from './config';
 import type { GeoResult } from './geocode';
 import type { BaseLayerId } from './layerDefs';
+import { cachedFetch, dropLegacyCache, registerTileCache, toCached } from './tileCache';
 
 // MapLibre 的解析工作在 Web Worker 執行；交給 Vite 打包成獨立檔案
 setWorkerUrl(workerUrl);
+// 看過的圖磚存在手機／電腦裡，下次直接讀（不依賴 service worker）
+registerTileCache();
+dropLegacyCache();
 
 export interface GeoPoint {
   lat: number;
@@ -310,8 +314,15 @@ export class EarthEngine {
       }
     }
 
+    // 所有圖磚、TileJSON、字型都改走本機快取
+    for (const src of Object.values(sources) as { url?: string; tiles?: string[] }[]) {
+      if (src.url) src.url = toCached(src.url);
+      if (src.tiles) src.tiles = src.tiles.map(toCached);
+    }
+
     return {
       ...base,
+      glyphs: base.glyphs ? toCached(base.glyphs) : base.glyphs,
       sources,
       layers,
       projection: { type: 'globe' },
@@ -406,7 +417,7 @@ export class EarthEngine {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 4000);
       const url = URLS.terrarium.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
-      const res = await fetch(url, { signal: ctrl.signal });
+      const res = await cachedFetch(url, ctrl.signal);
       clearTimeout(t);
       if (!res.ok) return null;
       const bmp = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });

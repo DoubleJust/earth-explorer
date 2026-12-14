@@ -1,15 +1,15 @@
 /* Earth Explorer service worker（建置時由 vite.config.ts 填入版本與檔案清單）
  *
  * - 程式本體（index.html、JS、CSS、圖示）：安裝時一次預先快取，第二次起秒開、離線也能開。
- * - 地圖圖磚、樣式、字型、衛星影像、地形：看過的就存起來，下次直接從手機拿（有數量上限）。
+ * - 地圖樣式、sprite：先用存著的版本，背景再更新。
+ * - 地圖圖磚、字型、衛星影像、地形：由網頁本身（src/lib/tileCache.ts）快取，這裡不處理，
+ *   因為 iPhone Safari 不一定把地圖 Web Worker 的請求交給 service worker。
  * - 搜尋（Nominatim / Photon）：一律走網路，不快取。
  */
 const VERSION = '__VERSION__';
 const PRECACHE = ['./', ...__ASSETS__];
 const APP_CACHE = `app-${VERSION}`;
-const TILE_CACHE = 'tiles-v1';
 const STYLE_CACHE = 'styles-v1';
-const MAX_TILES = 4000; // 約 100–200 MB 以內，超過就刪最舊的
 const NAV_TIMEOUT_MS = 3000;
 
 self.addEventListener('install', (event) => {
@@ -26,19 +26,14 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k.startsWith('app-') && k !== APP_CACHE).map((k) => caches.delete(k))),
+        Promise.all(keys.filter((k) => (k.startsWith('app-') && k !== APP_CACHE) || k === 'tiles-v1').map((k) => caches.delete(k))),
       )
       .then(() => self.clients.claim()),
   );
 });
 
-const isTile = (url) =>
-  /tiles\.openfreemap\.org\/(planet|natural_earth)/.test(url) ||
-  url.includes('/World_Imagery/MapServer/tile/') ||
-  url.includes('elevation-tiles-prod/terrarium/');
-
-const isStyleAsset = (url) =>
-  url.startsWith('https://tiles.openfreemap.org/') && !isTile(url); // 樣式、TileJSON、字型、sprite
+// 樣式 JSON 與 sprite（圖示集）
+const isStyleAsset = (url) => /^https:\/\/tiles\.openfreemap\.org\/(styles|sprites)\//.test(url);
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
@@ -56,14 +51,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(caches.match(req, { ignoreSearch: true, ignoreVary: true }).then((hit) => hit || fetch(req)));
     return;
   }
-  if (isTile(url)) {
-    event.respondWith(cacheFirst(req, TILE_CACHE, MAX_TILES));
-    return;
-  }
   if (isStyleAsset(url)) {
     event.respondWith(staleWhileRevalidate(req, STYLE_CACHE));
   }
-  // 其他（搜尋 API 等）不攔截
+  // 其他（圖磚走 cached:// 已在網頁端快取、搜尋 API 等）不攔截
 });
 
 async function networkFirst(req) {
@@ -80,17 +71,6 @@ async function networkFirst(req) {
   }
 }
 
-async function cacheFirst(req, name, max) {
-  const cache = await caches.open(name);
-  const hit = await cache.match(req);
-  if (hit) return hit;
-  const res = await fetch(req);
-  if (res.ok) {
-    cache.put(req, res.clone()).then(() => trim(name, max));
-  }
-  return res;
-}
-
 async function staleWhileRevalidate(req, name) {
   const cache = await caches.open(name);
   const hit = await cache.match(req);
@@ -101,21 +81,4 @@ async function staleWhileRevalidate(req, name) {
     })
     .catch(() => hit || Response.error());
   return hit || update;
-}
-
-let trimming = false;
-let lastTrim = 0;
-async function trim(name, max) {
-  const now = Date.now();
-  if (trimming || now - lastTrim < 30000) return;
-  trimming = true;
-  lastTrim = now;
-  try {
-    const cache = await caches.open(name);
-    const keys = await cache.keys();
-    const extra = keys.length - max;
-    for (let i = 0; i < extra; i++) await cache.delete(keys[i]);
-  } finally {
-    trimming = false;
-  }
 }
