@@ -152,6 +152,7 @@ export function ControlPanel(p: Props) {
             <p className="flex items-center gap-1.5 px-2 pt-2 text-[11px] text-slate-500">
               <Globe2 className="h-3 w-3" /> 右鍵拖曳或 Ctrl+左鍵 調整視角
             </p>
+            <p className="px-2 pt-1 text-[10px] text-slate-600">版本 {__APP_VERSION__}</p>
           </div>
         )}
 

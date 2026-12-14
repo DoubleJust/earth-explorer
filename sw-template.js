@@ -61,7 +61,8 @@ async function networkFirst(req) {
   const cache = await caches.open(APP_CACHE);
   try {
     const res = await Promise.race([
-      fetch(req),
+      // no-cache：每次都向伺服器確認有沒有新版（GitHub Pages 會讓瀏覽器把首頁存 10 分鐘）
+      fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), NAV_TIMEOUT_MS)),
     ]);
     if (res.ok) cache.put('./', res.clone());

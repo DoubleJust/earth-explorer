@@ -3,6 +3,19 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { execSync } from 'node:child_process';
+
+// 版本號：git commit 短碼＋建置時間，顯示在圖層選單底部，方便確認手機上跑的是哪一版
+function appVersion() {
+  let sha = 'dev';
+  try {
+    sha = execSync('git rev-parse --short HEAD').toString().trim();
+  } catch {
+    /* 沒有 git 時用 dev */
+  }
+  const t = new Date(Date.now() + 8 * 3600_000).toISOString().slice(5, 16).replace('T', ' ');
+  return `${sha} · ${t}`;
+}
 
 // public/ 裡要一起預先快取的檔案
 const PUBLIC_FILES = [
@@ -35,6 +48,7 @@ function serviceWorker(): Plugin {
 export default defineConfig({
   // 相對路徑：放在 GitHub Pages 的 /<repo>/ 子路徑下也能用
   base: './',
+  define: { __APP_VERSION__: JSON.stringify(appVersion()) },
   plugins: [react(), tailwindcss(), serviceWorker()],
   server: { port: 5174 },
 });
