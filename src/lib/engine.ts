@@ -469,21 +469,22 @@ export class EarthEngine {
           center: cam.center ?? [r.lon, r.lat],
           zoom,
           bearing: 0,
-          pitch: zoom >= 9 ? 50 : 0,
+          // 不改傾斜：保留使用者搜尋前的 2D／3D 視角
           duration: 2500,
           essential: true,
         });
         return;
       }
     }
-    await this.flyToPoint(r.lat, r.lon, r.kind === 'coordinate' ? 20_000 : 6_000, -50);
+    await this.flyToPoint(r.lat, r.lon, r.kind === 'coordinate' ? 20_000 : 6_000);
   }
 
-  async flyToPoint(lat: number, lon: number, range = 3000, pitchDeg = -45) {
+  /** pitchDeg 不給時保留目前的傾斜角度 */
+  async flyToPoint(lat: number, lon: number, range = 3000, pitchDeg?: number) {
     this.map.flyTo({
       center: [lon, lat],
       zoom: this.zoomForRange(lat, range),
-      pitch: Math.min(Math.max(90 + pitchDeg, 0), 75),
+      ...(pitchDeg === undefined ? {} : { pitch: Math.min(Math.max(90 + pitchDeg, 0), 75) }),
       bearing: 0,
       duration: 2500,
       essential: true,

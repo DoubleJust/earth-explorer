@@ -280,7 +280,7 @@ export default function App() {
               info={selection.info}
               onClose={() => setSelection(null)}
               onCopy={copy}
-              onFly={() => engine.flyToPoint(selection.info.point.lat, selection.info.point.lon, 2500)}
+              onFly={() => engine.flyToPoint(selection.info.point.lat, selection.info.point.lon, 2500, -45)}
               onAddMarker={() => {
                 const { point, name } = selection.info;
                 const m = add({
@@ -305,7 +305,7 @@ export default function App() {
                 remove(selectedMarker.id);
                 setSelection(null);
               }}
-              onFly={() => engine.flyToPoint(selectedMarker.lat, selectedMarker.lon, 2500)}
+              onFly={() => engine.flyToPoint(selectedMarker.lat, selectedMarker.lon, 2500, -45)}
               onCopy={copy}
             />
           )}
