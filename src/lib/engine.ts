@@ -1,0 +1,574 @@
+import {
+  LngLatBounds,
+  Map as MlMap,
+  Marker as MlMarker,
+  setWorkerUrl,
+  type LayerSpecification,
+  type MapMouseEvent,
+  type SourceSpecification,
+  type StyleSpecification,
+} from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import { HOME_VIEW, IS_MOBILE, URLS } from './config';
+import type { GeoResult } from './geocode';
+import type { BaseLayerId } from './layerDefs';
+
+// MapLibre 的解析工作在 Web Worker 執行；交給 Vite 打包成獨立檔案
+setWorkerUrl(workerUrl);
+
+export interface GeoPoint {
+  lat: number;
+  lon: number;
+  /** 地面海拔（公尺） */
+  height: number;
+}
+
+export interface CameraState {
+  height: number;
+  headingDeg: number;
+  /** 與 Cesium 版一致：-90 為俯視，越接近 0 越傾斜 */
+  pitchDeg: number;
+  center: GeoPoint | null;
+}
+
+export interface Marker {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  height: number;
+  color: string;
+  note?: string;
+  createdAt: number;
+}
+
+export interface EngineEvents {
+  onGlobeClick?: (p: GeoPoint, cameraHeight: number) => void;
+  onMarkerClick?: (id: string) => void;
+  onCursor?: (p: GeoPoint | null) => void;
+  onCamera?: (s: CameraState) => void;
+  onLoadProgress?: (pending: number) => void;
+  onFirstLoad?: () => void;
+  onUserInteract?: () => void;
+  onError?: (message: string) => void;
+}
+
+const EARTH_CIRCUMFERENCE = 40_075_016.686;
+const TERRAIN_ATTRIBUTION =
+  '<a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">AWS Terrain Tiles</a>';
+const ESRI_ATTRIBUTION =
+  'Imagery © <a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noopener">Esri</a>, Maxar, Earthstar Geographics';
+
+/** 地名優先顯示繁體中文 → 中文 → 當地名稱 */
+const LOCAL_NAME = ['coalesce', ['get', 'name:zh-Hant'], ['get', 'name:zh'], ['get', 'name']];
+
+const styleCache = new Map<string, Promise<StyleSpecification>>();
+function fetchStyle(url: string): Promise<StyleSpecification> {
+  let p = styleCache.get(url);
+  if (!p) {
+    p = fetch(url).then((r) => {
+      if (!r.ok) throw new Error(`style ${r.status}`);
+      return r.json() as Promise<StyleSpecification>;
+    });
+    p.catch(() => styleCache.delete(url));
+    styleCache.set(url, p);
+  }
+  return p;
+}
+
+const clone = <T,>(v: T): T => structuredClone(v);
+
+function localize(layers: LayerSpecification[]) {
+  for (const l of layers) {
+    if (l.type !== 'symbol' || !l.layout?.['text-field']) continue;
+    const tf = JSON.stringify(l.layout['text-field']);
+    if (tf.includes('name') && !tf.includes('"ref"')) {
+      (l.layout as Record<string, unknown>)['text-field'] = LOCAL_NAME;
+    }
+  }
+}
+
+function terrainSources(): Record<string, SourceSpecification> {
+  const dem = {
+    type: 'raster-dem' as const,
+    tiles: [URLS.terrarium],
+    encoding: 'terrarium' as const,
+    tileSize: 256,
+    maxzoom: 15,
+    attribution: TERRAIN_ATTRIBUTION,
+  };
+  // 地形與陰影用不同 source，避免同一份資料互相干擾
+  return { 'terrain-dem': dem, 'hillshade-dem': { ...dem } };
+}
+
+/**
+ * 包裝 MapLibre Map，對外提供與 Cesium 版相同的方法，讓兩個版本共用同一套 UI。
+ */
+export class EarthEngine {
+  readonly map: MlMap;
+  private events: EngineEvents;
+  private baseId: BaseLayerId = 'street';
+  private labels = true;
+  private terrain = true;
+  private styleToken = 0;
+  private styleQueued = false;
+  private autoRotate = false;
+  private rotateFrame = 0;
+  private lastRotate = 0;
+  private lastCameraEmit = 0;
+  private cursorFrame = 0;
+  private firstLoadDone = false;
+  private destroyed = false;
+  private suppressClickUntil = 0;
+  private lastErrorAt = new Map<string, number>();
+  private markerViews = new Map<string, { marker: MlMarker; el: HTMLElement; color: string; name: string; selected: boolean }>();
+  private pickMarker: MlMarker;
+  private meMarker: MlMarker;
+  private heightTiles = new Map<string, Promise<Uint8ClampedArray | null>>();
+
+  constructor(container: HTMLElement, events: EngineEvents) {
+    this.events = events;
+    this.map = new MlMap({
+      container,
+      style: { version: 8, sources: {}, layers: [], projection: { type: 'globe' } },
+      center: [HOME_VIEW.lon, HOME_VIEW.lat],
+      zoom: this.homeZoom(container),
+      maxPitch: 80,
+      attributionControl: { compact: true },
+      // 中日韓文字用裝置字型即時繪製，不必下載字型檔
+      localIdeographFontFamily: "'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', sans-serif",
+      fadeDuration: 150,
+      maxTileCacheSize: IS_MOBILE ? 200 : null,
+    });
+    const map = this.map;
+    if (import.meta.env.DEV) (window as unknown as { __earth: EarthEngine }).__earth = this;
+    map.getCanvas().addEventListener('contextmenu', (e) => e.preventDefault());
+
+    const stopRotate = (e: { originalEvent?: Event }) => {
+      if (this.autoRotate && e.originalEvent) {
+        this.setAutoRotate(false);
+        this.events.onUserInteract?.();
+      }
+    };
+    map.on('mousedown', stopRotate);
+    map.on('touchstart', stopRotate);
+    map.on('wheel', stopRotate);
+
+    map.on('click', (e) => this.handleClick(e));
+    map.on('mousemove', (e) => this.handleMove(e));
+    map.on('mouseout', () => this.events.onCursor?.(null));
+    map.on('render', () => {
+      const now = performance.now();
+      if (now - this.lastCameraEmit < 100) return;
+      this.lastCameraEmit = now;
+      this.events.onCamera?.(this.getCameraState());
+    });
+    map.on('dataloading', () => this.events.onLoadProgress?.(1));
+    map.on('idle', () => {
+      this.events.onLoadProgress?.(0);
+      this.events.onCamera?.(this.getCameraState());
+    });
+    map.on('error', (e) => {
+      const src = (e as unknown as { sourceId?: string }).sourceId ?? '';
+      if (src.includes('dem')) this.reportError('部分地形資料載入失敗');
+      else if (src === 'esri') this.reportError('部分衛星影像載入失敗');
+      else if (src) this.reportError('部分地圖資料載入失敗');
+      else console.warn(e.error);
+    });
+
+    const dot = (color: string, label?: string) => {
+      const el = document.createElement('div');
+      el.className = 'pin';
+      el.innerHTML = `<div class="dot-marker" style="background:${color}"></div>${
+        label ? `<div class="pin-label">${label}</div>` : ''
+      }`;
+      return el;
+    };
+    this.pickMarker = new MlMarker({ element: dot('#22d3ee'), anchor: 'center' });
+    this.meMarker = new MlMarker({ element: dot('#3b82f6', '你的位置'), anchor: 'top', offset: [0, -7] });
+  }
+
+  setEvents(events: EngineEvents) {
+    this.events = events;
+  }
+
+  refresh() {
+    if (!this.destroyed) this.map.triggerRepaint();
+  }
+
+  private reportError(msg: string) {
+    const now = Date.now();
+    if (now - (this.lastErrorAt.get(msg) ?? 0) < 10_000) return;
+    this.lastErrorAt.set(msg, now);
+    this.events.onError?.(msg);
+  }
+
+  // ───────────────────────── 樣式（底圖、地名、地形） ─────────────────────────
+
+  setBaseLayer(id: BaseLayerId) {
+    this.baseId = id;
+    this.queueStyle();
+  }
+  setLabels(show: boolean) {
+    this.labels = show;
+    this.queueStyle();
+  }
+  async setTerrain(enabled: boolean) {
+    this.terrain = enabled;
+    this.queueStyle();
+  }
+
+  /** 同一輪內的多次設定合併成一次樣式更新 */
+  private queueStyle() {
+    if (this.styleQueued) return;
+    this.styleQueued = true;
+    queueMicrotask(() => {
+      this.styleQueued = false;
+      void this.applyStyle();
+    });
+  }
+
+  private async applyStyle() {
+    const token = ++this.styleToken;
+    let style: StyleSpecification;
+    try {
+      style = await this.buildStyle();
+    } catch {
+      this.reportError('地圖樣式無法載入，請檢查網路連線');
+      if (!this.firstLoadDone) {
+        this.firstLoadDone = true;
+        this.events.onFirstLoad?.();
+      }
+      return;
+    }
+    if (this.destroyed || token !== this.styleToken) return;
+    this.map.setStyle(style);
+    if (!this.firstLoadDone) {
+      this.map.once('idle', () => {
+        if (this.firstLoadDone) return;
+        this.firstLoadDone = true;
+        this.events.onFirstLoad?.();
+      });
+    }
+  }
+
+  private async buildStyle(): Promise<StyleSpecification> {
+    const isSat = this.baseId === 'satellite';
+    const styleUrl =
+      this.baseId === 'bright' ? URLS.styleBright : URLS.styleLiberty;
+    const base = clone(await fetchStyle(styleUrl));
+    localize(base.layers);
+
+    let layers: LayerSpecification[];
+    const sources: Record<string, SourceSpecification> = { ...base.sources };
+
+    if (isSat) {
+      sources.esri = {
+        type: 'raster',
+        tiles: [URLS.esriImagery],
+        tileSize: 256,
+        maxzoom: 19,
+        attribution: ESRI_ATTRIBUTION,
+      };
+      const labelLayers = base.layers
+        .filter(
+          (l) =>
+            (l.type === 'symbol' && /^(label_|water_name|airport)/.test(l.id)) ||
+            (l.type === 'line' && /^boundary/.test(l.id)),
+        )
+        .map((l) => {
+          const v = clone(l) as LayerSpecification & { paint?: Record<string, unknown>; layout?: Record<string, unknown> };
+          v.layout = { ...(v.layout ?? {}), visibility: this.labels ? 'visible' : 'none' };
+          if (v.type === 'symbol') {
+            v.paint = { ...(v.paint ?? {}), 'text-color': '#ffffff', 'text-halo-color': 'rgba(0,0,0,0.75)', 'text-halo-width': 1.4 };
+          } else {
+            v.paint = { ...(v.paint ?? {}), 'line-color': 'rgba(255,255,255,0.75)' };
+          }
+          return v as LayerSpecification;
+        });
+      layers = [{ id: 'esri', type: 'raster', source: 'esri' }, ...labelLayers];
+    } else {
+      layers = base.layers;
+    }
+
+    if (this.terrain) {
+      Object.assign(sources, terrainSources());
+      if (!isSat) {
+        // 山脈陰影：插在第一個文字圖層之前，讓地圖有立體感（類似 Apple 地圖）
+        const idx = layers.findIndex((l) => l.type === 'symbol');
+        const hill: LayerSpecification = {
+          id: 'hillshade',
+          type: 'hillshade',
+          source: 'hillshade-dem',
+          paint: {
+            'hillshade-exaggeration': 0.35,
+            'hillshade-shadow-color': 'rgba(60,70,60,0.5)',
+            'hillshade-highlight-color': 'rgba(255,255,255,0.25)',
+          },
+        };
+        layers = [...layers.slice(0, idx < 0 ? layers.length : idx), hill, ...layers.slice(idx < 0 ? layers.length : idx)];
+      }
+    }
+
+    return {
+      ...base,
+      sources,
+      layers,
+      projection: { type: 'globe' },
+      sky: {
+        'sky-color': '#0b1630',
+        'horizon-color': '#9cc8ff',
+        'fog-color': '#ffffff',
+        'sky-horizon-blend': 0.5,
+        'horizon-fog-blend': 0.5,
+        'fog-ground-blend': 0.9,
+        // 遠看時顯示大氣光暈，近看時淡出
+        'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0],
+      },
+      terrain: this.terrain ? { source: 'terrain-dem', exaggeration: 1 } : undefined,
+    };
+  }
+
+  // ───────────────────────── 拾取 ─────────────────────────
+
+  /** 螢幕點是否落在地球上（globe 投影下，太空的點反投影後會被夾到邊緣） */
+  private pointToGeo(x: number, y: number): GeoPoint | null {
+    const ll = this.map.unproject([x, y]);
+    const back = this.map.project(ll);
+    if (Math.hypot(back.x - x, back.y - y) > 3) return null;
+    return { lat: ll.lat, lon: ll.lng, height: this.terrainHeightAt(ll.lat, ll.lng) };
+  }
+
+  private handleClick(e: MapMouseEvent) {
+    if (performance.now() < this.suppressClickUntil) return;
+    const p = this.pointToGeo(e.point.x, e.point.y);
+    if (p) this.events.onGlobeClick?.(p, this.getCameraState().height);
+  }
+
+  private handleMove(e: MapMouseEvent) {
+    if (this.cursorFrame) return;
+    const { x, y } = e.point;
+    this.cursorFrame = requestAnimationFrame(() => {
+      this.cursorFrame = 0;
+      if (!this.destroyed) this.events.onCursor?.(this.pointToGeo(x, y));
+    });
+  }
+
+  private fov() {
+    return (this.map.getVerticalFieldOfView() * Math.PI) / 180;
+  }
+
+  getCameraState(): CameraState {
+    const map = this.map;
+    const c = map.getCenter();
+    const mpp = (EARTH_CIRCUMFERENCE * Math.cos((c.lat * Math.PI) / 180)) / (512 * 2 ** map.getZoom());
+    const distPx = map.getCanvas().clientHeight / 2 / Math.tan(this.fov() / 2);
+    const ground = this.terrainHeightAt(c.lat, c.lng);
+    const pitch = (map.getPitch() * Math.PI) / 180;
+    return {
+      height: distPx * mpp * Math.cos(pitch) + ground,
+      headingDeg: map.getBearing(),
+      pitchDeg: map.getPitch() - 90,
+      center: { lat: c.lat, lon: c.lng, height: ground },
+    };
+  }
+
+  terrainHeightAt(lat: number, lon: number) {
+    if (!this.terrain) return 0;
+    const h = this.map.queryTerrainElevation([lon, lat]);
+    return h == null ? 0 : Math.max(h, 0);
+  }
+
+  /** 直接讀 zoom 12 的地形圖磚取得精確海拔（不受目前畫面載入程度影響） */
+  async groundHeight(lat: number, lon: number): Promise<number> {
+    const z = 12;
+    const n = 2 ** z;
+    const xf = ((lon + 180) / 360) * n;
+    const latR = (lat * Math.PI) / 180;
+    const yf = ((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2) * n;
+    const x = Math.floor(xf);
+    const y = Math.floor(yf);
+    const key = `${x}/${y}`;
+    let tile = this.heightTiles.get(key);
+    if (!tile) {
+      tile = this.loadHeightTile(z, x, y);
+      if (this.heightTiles.size > 30) this.heightTiles.delete(this.heightTiles.keys().next().value!);
+      this.heightTiles.set(key, tile);
+    }
+    const px = await tile;
+    if (!px) return this.terrainHeightAt(lat, lon);
+    const i = (Math.min(255, Math.floor((yf - y) * 256)) * 256 + Math.min(255, Math.floor((xf - x) * 256))) * 4;
+    return Math.max(px[i] * 256 + px[i + 1] + px[i + 2] / 256 - 32768, 0);
+  }
+
+  private async loadHeightTile(z: number, x: number, y: number): Promise<Uint8ClampedArray | null> {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4000);
+      const url = URLS.terrarium.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (!res.ok) return null;
+      const bmp = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+      const canvas = new OffscreenCanvas(256, 256);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close();
+      return ctx.getImageData(0, 0, 256, 256).data;
+    } catch {
+      return null;
+    }
+  }
+
+  // ───────────────────────── 攝影機 ─────────────────────────
+
+  private homeZoom(el: HTMLElement = this.map.getContainer()) {
+    // 地球直徑（px）≈ 512 × 2^zoom / π，讓地球佔畫面短邊約 75%
+    const d = Math.min(el.clientWidth || 800, el.clientHeight || 600) * 0.75;
+    return Math.max(0, Math.log2((d * Math.PI) / 512));
+  }
+
+  /** 距離（公尺）換算成 zoom */
+  private zoomForRange(lat: number, range: number) {
+    const distPx = this.map.getCanvas().clientHeight / 2 / Math.tan(this.fov() / 2);
+    const z = Math.log2((EARTH_CIRCUMFERENCE * Math.cos((lat * Math.PI) / 180) * distPx) / (512 * range));
+    return Math.min(Math.max(z, 1), 17);
+  }
+
+  flyHome(duration = 2) {
+    this.map.flyTo({
+      center: [HOME_VIEW.lon, HOME_VIEW.lat],
+      zoom: this.homeZoom(),
+      pitch: 0,
+      bearing: 0,
+      duration: duration * 1000,
+      essential: true,
+    });
+  }
+
+  zoom(factor: number) {
+    this.map.easeTo({ zoom: this.map.getZoom() + Math.log2(1 / factor), duration: 500 });
+  }
+
+  toggleTilt() {
+    const tilted = this.map.getPitch() > 20;
+    this.map.easeTo({ pitch: tilted ? 0 : 60, duration: 1000 });
+  }
+
+  resetNorth() {
+    this.map.easeTo({ bearing: 0, duration: 800 });
+  }
+
+  async flyToResult(r: GeoResult) {
+    if (r.bbox && r.kind !== 'coordinate') {
+      const [w, s, e, n] = r.bbox;
+      const cam = this.map.cameraForBounds(new LngLatBounds([w, s], [Math.min(e, w + 359), n]), { padding: 80 });
+      if (cam?.zoom !== undefined) {
+        const zoom = Math.min(cam.zoom, 15);
+        this.map.flyTo({
+          center: cam.center ?? [r.lon, r.lat],
+          zoom,
+          bearing: 0,
+          pitch: zoom >= 9 ? 50 : 0,
+          duration: 2500,
+          essential: true,
+        });
+        return;
+      }
+    }
+    await this.flyToPoint(r.lat, r.lon, r.kind === 'coordinate' ? 20_000 : 6_000, -50);
+  }
+
+  async flyToPoint(lat: number, lon: number, range = 3000, pitchDeg = -45) {
+    this.map.flyTo({
+      center: [lon, lat],
+      zoom: this.zoomForRange(lat, range),
+      pitch: Math.min(Math.max(90 + pitchDeg, 0), 75),
+      bearing: 0,
+      duration: 2500,
+      essential: true,
+    });
+  }
+
+  setAutoRotate(on: boolean) {
+    this.autoRotate = on;
+    cancelAnimationFrame(this.rotateFrame);
+    if (!on) return;
+    this.lastRotate = performance.now();
+    const tick = (t: number) => {
+      if (!this.autoRotate || this.destroyed) return;
+      const dt = Math.min((t - this.lastRotate) / 1000, 0.1);
+      this.lastRotate = t;
+      // 每秒約 6°，越近越慢
+      const speed = 6 / 2 ** Math.max(0, this.map.getZoom() - 1.5);
+      const c = this.map.getCenter();
+      this.map.setCenter([c.lng + speed * dt, c.lat]);
+      this.rotateFrame = requestAnimationFrame(tick);
+    };
+    this.rotateFrame = requestAnimationFrame(tick);
+  }
+
+  // ───────────────────────── 標記 ─────────────────────────
+
+  showPickPoint(p: GeoPoint | null) {
+    if (p) this.pickMarker.setLngLat([p.lon, p.lat]).addTo(this.map);
+    else this.pickMarker.remove();
+  }
+
+  showMyLocation(lat: number, lon: number) {
+    this.meMarker.setLngLat([lon, lat]).addTo(this.map);
+  }
+
+  private renderPin(el: HTMLElement, color: string, name: string, selected: boolean) {
+    const s = selected ? 1.2 : 1;
+    el.innerHTML = `<svg width="${30 * s}" height="${40 * s}" viewBox="0 0 30 40" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))">
+      <path d="M15 1C7.3 1 1 7.3 1 15c0 10.5 14 24 14 24s14-13.5 14-24C29 7.3 22.7 1 15 1z" fill="${color}" stroke="#fff" stroke-width="2"/>
+      <circle cx="15" cy="15" r="5.5" fill="#fff"/></svg>`;
+    const label = document.createElement('div');
+    label.className = 'pin-label';
+    label.textContent = name;
+    el.appendChild(label);
+  }
+
+  syncMarkers(markers: Marker[], selectedId: string | null) {
+    const seen = new Set<string>();
+    for (const m of markers) {
+      seen.add(m.id);
+      const selected = m.id === selectedId;
+      let v = this.markerViews.get(m.id);
+      if (!v) {
+        const el = document.createElement('div');
+        el.className = 'pin';
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.suppressClickUntil = performance.now() + 400;
+          this.events.onMarkerClick?.(m.id);
+        });
+        this.renderPin(el, m.color, m.name, selected);
+        const marker = new MlMarker({ element: el, anchor: 'bottom' }).setLngLat([m.lon, m.lat]).addTo(this.map);
+        v = { marker, el, color: m.color, name: m.name, selected };
+        this.markerViews.set(m.id, v);
+      } else {
+        v.marker.setLngLat([m.lon, m.lat]);
+        if (v.color !== m.color || v.name !== m.name || v.selected !== selected) {
+          this.renderPin(v.el, m.color, m.name, selected);
+          Object.assign(v, { color: m.color, name: m.name, selected });
+        }
+      }
+      v.el.style.zIndex = selected ? '2' : '1';
+    }
+    for (const [id, v] of this.markerViews) {
+      if (!seen.has(id)) {
+        v.marker.remove();
+        this.markerViews.delete(id);
+      }
+    }
+  }
+
+  destroy() {
+    this.destroyed = true;
+    cancelAnimationFrame(this.rotateFrame);
+    cancelAnimationFrame(this.cursorFrame);
+    this.map.remove();
+  }
+}

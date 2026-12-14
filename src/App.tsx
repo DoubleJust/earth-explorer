@@ -1,0 +1,328 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ControlPanel } from './components/ControlPanel';
+import { GlobeView } from './components/GlobeView';
+import { MarkerCard, PlaceCard, type PlaceInfo } from './components/InfoCard';
+import { LoadingScreen } from './components/LoadingScreen';
+import { SearchBar } from './components/SearchBar';
+import { StatusBar } from './components/StatusBar';
+import { Toasts } from './components/Toasts';
+import { useMarkers } from './hooks/useMarkers';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useToasts } from './hooks/useToasts';
+import { MARKER_COLORS } from './lib/config';
+import type { CameraState, EarthEngine, EngineEvents, GeoPoint } from './lib/engine';
+import { isAbort, reverseGeocode, zoomForHeight, type GeoResult } from './lib/geocode';
+import { defaultBaseLayer, layerHasOwnLabels, type BaseLayerId } from './lib/layerDefs';
+
+type Selection = { kind: 'place'; info: PlaceInfo } | { kind: 'marker'; id: string } | null;
+
+const FIRST_LOAD_TIMEOUT_MS = 15_000;
+const samePoint = (a: GeoPoint, b: GeoPoint) => a.lat === b.lat && a.lon === b.lon;
+
+export default function App() {
+  const [engine, setEngine] = useState<EarthEngine | null>(null);
+  const [fatal, setFatal] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState(0);
+  const [cursor, setCursor] = useState<GeoPoint | null>(null);
+  const [camera, setCamera] = useState<CameraState | null>(null);
+  const [selection, setSelection] = useState<Selection>(null);
+  const [autoRotate, setAutoRotate] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [baseLayer, setBaseLayer] = useState<BaseLayerId>(defaultBaseLayer);
+  const [labels, setLabels] = useState(true);
+  const [terrain, setTerrain] = useState(true);
+  const [addMode, setAddMode] = useState(false);
+  const [markerColor, setMarkerColor] = useState<string>(MARKER_COLORS[0].hex);
+
+  const online = useOnlineStatus();
+  const { toasts, push, dismiss } = useToasts();
+  const { markers, add, update, remove } = useMarkers();
+
+  // 給地圖事件回呼讀取最新狀態，避免事件物件一直重建
+  const state = useRef({ addMode, markerColor, markers, online });
+  state.current = { addMode, markerColor, markers, online };
+  const reverseAbort = useRef<AbortController | null>(null);
+  const engineRef = useRef<EarthEngine | null>(null);
+  engineRef.current = engine;
+
+  /** 反查地名；結果回填到 apply（若使用者已點別處則丟棄） */
+  const lookup = useCallback((p: GeoPoint, cameraHeight: number, apply: (r: Awaited<ReturnType<typeof reverseGeocode>> | Error) => void) => {
+    reverseAbort.current?.abort();
+    if (!state.current.online) {
+      apply(new Error('離線中，無法查詢地名'));
+      return;
+    }
+    const ctrl = new AbortController();
+    reverseAbort.current = ctrl;
+    reverseGeocode(p.lat, p.lon, zoomForHeight(cameraHeight), ctrl.signal)
+      .then((r) => apply(r))
+      .catch((e: unknown) => {
+        if (!isAbort(e)) apply(new Error('地名服務暫時無法使用'));
+      });
+  }, []);
+
+  const handleGlobeClick = useCallback(
+    (p: GeoPoint, cameraHeight: number) => {
+      const s = state.current;
+      if (s.addMode) {
+        const defaultName = `標記 ${s.markers.length + 1}`;
+        const m = add({ name: defaultName, lat: p.lat, lon: p.lon, height: p.height, color: s.markerColor });
+        void engineRef.current?.groundHeight(p.lat, p.lon).then((height) => update(m.id, { height }));
+        setSelection({ kind: 'marker', id: m.id });
+        lookup(p, Math.min(cameraHeight, 50_000), (r) => {
+          if (r && !(r instanceof Error) && r.name) {
+            // 只在使用者還沒自己改名時套用地名
+            const current = state.current.markers.find((x) => x.id === m.id);
+            if (!current || current.name === defaultName) update(m.id, { name: r.name });
+          }
+        });
+        return;
+      }
+      setSelection({ kind: 'place', info: { point: p, loading: true } });
+      lookup(p, cameraHeight, (r) => {
+        setSelection((cur) => {
+          if (cur?.kind !== 'place' || !samePoint(cur.info.point, p)) return cur;
+          const point = cur.info.point;
+          if (r instanceof Error) return { kind: 'place', info: { point, loading: false, error: r.message } };
+          if (!r) return { kind: 'place', info: { point, loading: false, name: point.height <= 1 ? '海洋' : '未命名區域' } };
+          return { kind: 'place', info: { point, loading: false, ...r } };
+        });
+      });
+      // 點擊時的高度來自目前畫面的網格，遠距離時很粗；背景取精確高程後回填
+      void engineRef.current?.groundHeight(p.lat, p.lon).then((height) =>
+        setSelection((cur) =>
+          cur?.kind === 'place' && samePoint(cur.info.point, p)
+            ? { kind: 'place', info: { ...cur.info, point: { ...cur.info.point, height } } }
+            : cur,
+        ),
+      );
+    },
+    [add, update, lookup],
+  );
+
+  const events = useMemo<EngineEvents>(
+    () => ({
+      onGlobeClick: handleGlobeClick,
+      onMarkerClick: (id) => setSelection({ kind: 'marker', id }),
+      onCursor: setCursor,
+      onCamera: setCamera,
+      onLoadProgress: setPending,
+      onFirstLoad: () => setLoading(false),
+      onUserInteract: () => setAutoRotate(false),
+      onError: (msg) => push(msg, 'error'),
+    }),
+    [handleGlobeClick, push],
+  );
+
+  // ── 引擎就緒：套用圖層與地形
+  useEffect(() => {
+    if (!engine) return;
+    engine.setBaseLayer(baseLayer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, baseLayer]);
+  // 街道類底圖自帶地名，避免與標籤層重複
+  const labelsAllowed = !layerHasOwnLabels(baseLayer);
+  useEffect(() => {
+    engine?.setLabels(labels && labelsAllowed);
+  }, [engine, labels, labelsAllowed]);
+  useEffect(() => {
+    void engine?.setTerrain(terrain);
+  }, [engine, terrain]);
+  useEffect(() => {
+    engine?.setAutoRotate(autoRotate);
+  }, [engine, autoRotate]);
+
+  // 首次載入逾時：仍讓使用者進入，並提示網路狀況
+  useEffect(() => {
+    if (!engine || !loading) return;
+    const t = setTimeout(() => {
+      setLoading(false);
+      push(online ? '部分地圖資料載入較慢，會在背景繼續載入' : '目前離線，地圖資料無法載入', 'error');
+    }, FIRST_LOAD_TIMEOUT_MS);
+    return () => clearTimeout(t);
+  }, [engine, loading, online, push]);
+
+  // 網路狀態變化
+  const prevOnline = useRef<boolean | null>(null);
+  useEffect(() => {
+    const prev = prevOnline.current;
+    prevOnline.current = online;
+    if (prev === online) return;
+    if (prev === null) {
+      if (!online) push('目前離線：已載入的區域仍可瀏覽，搜尋與新圖資暫停', 'error');
+      return;
+    }
+    push(online ? '網路已恢復' : '網路中斷：已載入的區域仍可瀏覽', online ? 'success' : 'error');
+    if (online) engineRef.current?.refresh();
+  }, [online, push]);
+
+  // 標記與點選點同步到 3D 場景
+  const selectedMarkerId = selection?.kind === 'marker' ? selection.id : null;
+  useEffect(() => {
+    engine?.syncMarkers(markers, selectedMarkerId);
+  }, [engine, markers, selectedMarkerId]);
+  useEffect(() => {
+    engine?.showPickPoint(selection?.kind === 'place' ? selection.info.point : null);
+  }, [engine, selection]);
+  useEffect(() => {
+    if (selection?.kind === 'marker' && !markers.some((m) => m.id === selection.id)) setSelection(null);
+  }, [markers, selection]);
+
+  // 全螢幕
+  useEffect(() => {
+    const onChange = () => setFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+  const toggleFullscreen = useCallback(() => {
+    if (!document.fullscreenEnabled) {
+      push('此瀏覽器不支援全螢幕（iPhone 可用「加入主畫面」達到類似效果）');
+      return;
+    }
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => push('無法進入全螢幕', 'error'));
+  }, [push]);
+
+  const locate = useCallback(() => {
+    if (!engine) return;
+    if (!('geolocation' in navigator)) {
+      push('此瀏覽器不支援定位', 'error');
+      return;
+    }
+    push('正在取得你的位置…');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        setAutoRotate(false);
+        engine.showMyLocation(latitude, longitude);
+        engine.flyToPoint(latitude, longitude, 4000);
+      },
+      (err) =>
+        push(err.code === err.PERMISSION_DENIED ? '定位權限被拒絕，請在瀏覽器設定中允許' : '無法取得位置', 'error'),
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 60_000 },
+    );
+  }, [engine, push]);
+
+  const copy = useCallback(
+    (text: string) => {
+      navigator.clipboard?.writeText(text).then(
+        () => push('已複製座標', 'success'),
+        () => push('無法存取剪貼簿', 'error'),
+      );
+    },
+    [push],
+  );
+
+  const onSearchSelect = useCallback(
+    (r: GeoResult) => {
+      if (!engine) return;
+      setAutoRotate(false);
+      void engine.flyToResult(r);
+      const point = { lat: r.lat, lon: r.lon, height: engine.terrainHeightAt(r.lat, r.lon) };
+      setSelection({ kind: 'place', info: { point, loading: false, name: r.name, detail: r.detail } });
+      // 精確高程稍後回填（點位物件換新，以免與反查結果混淆）
+      void engine.groundHeight(r.lat, r.lon).then((height) =>
+        setSelection((cur) =>
+          cur?.kind === 'place' && samePoint(cur.info.point, point)
+            ? { kind: 'place', info: { ...cur.info, point: { ...point, height } } }
+            : cur,
+        ),
+      );
+    },
+    [engine],
+  );
+
+  const selectedMarker = selectedMarkerId ? markers.find((m) => m.id === selectedMarkerId) : undefined;
+
+  return (
+    <div className="relative h-full w-full select-none">
+      <GlobeView events={events} onReady={setEngine} onFatal={setFatal} />
+
+      {engine && !fatal && (
+        <>
+          <SearchBar onSelect={onSearchSelect} online={online} />
+
+          <ControlPanel
+            heading={camera?.headingDeg ?? 0}
+            pitch={camera?.pitchDeg ?? -90}
+            autoRotate={autoRotate}
+            fullscreen={fullscreen}
+            baseLayer={baseLayer}
+            labels={labels}
+            labelsAllowed={labelsAllowed}
+            terrain={terrain}
+            addMode={addMode}
+            markerColor={markerColor}
+            onZoomIn={() => engine.zoom(0.45)}
+            onZoomOut={() => engine.zoom(2.2)}
+            onHome={() => {
+              setSelection(null);
+              engine.flyHome();
+            }}
+            onLocate={locate}
+            onResetNorth={() => engine.resetNorth()}
+            onToggleTilt={() => engine.toggleTilt()}
+            onAutoRotate={setAutoRotate}
+            onFullscreen={toggleFullscreen}
+            onBaseLayer={setBaseLayer}
+            onLabels={setLabels}
+            onTerrain={setTerrain}
+            onAddMode={(v) => {
+              setAddMode(v);
+              if (v) push('新增標記模式：點擊地球任一處放置標記');
+            }}
+            onMarkerColor={setMarkerColor}
+          />
+
+          {selection?.kind === 'place' && (
+            <PlaceCard
+              info={selection.info}
+              onClose={() => setSelection(null)}
+              onCopy={copy}
+              onFly={() => engine.flyToPoint(selection.info.point.lat, selection.info.point.lon, 2500)}
+              onAddMarker={() => {
+                const { point, name } = selection.info;
+                const m = add({
+                  name: name || `標記 ${markers.length + 1}`,
+                  lat: point.lat,
+                  lon: point.lon,
+                  height: point.height,
+                  color: markerColor,
+                });
+                setSelection({ kind: 'marker', id: m.id });
+                push('已新增標記', 'success');
+              }}
+            />
+          )}
+
+          {selectedMarker && (
+            <MarkerCard
+              marker={selectedMarker}
+              onClose={() => setSelection(null)}
+              onUpdate={(patch) => update(selectedMarker.id, patch)}
+              onDelete={() => {
+                remove(selectedMarker.id);
+                setSelection(null);
+              }}
+              onFly={() => engine.flyToPoint(selectedMarker.lat, selectedMarker.lon, 2500)}
+              onCopy={copy}
+            />
+          )}
+
+          <StatusBar cursor={cursor} camera={camera} online={online} loadingTiles={pending} />
+
+          {addMode && (
+            <div className="pointer-events-none absolute top-16 left-1/2 z-20 -translate-x-1/2 rounded-full bg-cyan-400 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg sm:top-auto sm:bottom-20">
+              點擊地球放置標記
+            </div>
+          )}
+
+        </>
+      )}
+
+      <Toasts toasts={toasts} onDismiss={dismiss} />
+      <LoadingScreen visible={loading} pending={pending} error={fatal} />
+    </div>
+  );
+}

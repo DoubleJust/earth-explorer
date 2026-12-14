@@ -1,0 +1,178 @@
+import {
+  Globe2,
+  Home,
+  Layers,
+  LocateFixed,
+  Maximize,
+  MapPinPlus,
+  Minimize,
+  Minus,
+  Mountain,
+  Plus,
+  RotateCw,
+  Tags,
+} from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { MARKER_COLORS } from '../lib/config';
+import { availableBaseLayers, type BaseLayerId } from '../lib/layerDefs';
+
+interface Props {
+  heading: number;
+  pitch: number;
+  autoRotate: boolean;
+  fullscreen: boolean;
+  baseLayer: BaseLayerId;
+  labels: boolean;
+  labelsAllowed: boolean;
+  terrain: boolean;
+  addMode: boolean;
+  markerColor: string;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onHome: () => void;
+  onLocate: () => void;
+  onResetNorth: () => void;
+  onToggleTilt: () => void;
+  onAutoRotate: (v: boolean) => void;
+  onFullscreen: () => void;
+  onBaseLayer: (id: BaseLayerId) => void;
+  onLabels: (v: boolean) => void;
+  onTerrain: (v: boolean) => void;
+  onAddMode: (v: boolean) => void;
+  onMarkerColor: (hex: string) => void;
+}
+
+function Btn({
+  label,
+  onClick,
+  pressed,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  pressed?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button className="ctrl-btn" onClick={onClick} title={label} aria-label={label} aria-pressed={pressed}>
+      {children}
+    </button>
+  );
+}
+
+function Toggle({ label, checked, onChange, icon }: { label: string; checked: boolean; onChange: (v: boolean) => void; icon: ReactNode }) {
+  return (
+    <label className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm hover:bg-white/5">
+      {icon}
+      <span className="flex-1">{label}</span>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="peer sr-only" />
+      <span className="relative h-5 w-9 rounded-full bg-white/15 transition peer-checked:bg-cyan-400 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:after:translate-x-4" />
+    </label>
+  );
+}
+
+/** 右側控制列：縮放、定位、視角、圖層、標記、全螢幕 */
+export function ControlPanel(p: Props) {
+  const [menu, setMenu] = useState<'layers' | 'marker' | null>(null);
+  const tilted = p.pitch > -70;
+
+  return (
+    <div className="absolute top-3 right-3 z-30 flex flex-col items-end gap-2 sm:top-1/2 sm:right-4 sm:-translate-y-1/2">
+      {/* 指北針：顯示方位，點擊回正北 */}
+      <button
+        onClick={p.onResetNorth}
+        className="glass grid h-11 w-11 place-items-center rounded-full"
+        title="回到正北"
+        aria-label="回到正北"
+      >
+        <svg viewBox="0 0 40 40" className="h-9 w-9" style={{ transform: `rotate(${-p.heading}deg)` }}>
+          <polygon points="20,5 25,20 15,20" fill="#ef4444" />
+          <polygon points="20,35 25,20 15,20" fill="#cbd5e1" />
+          <text x="20" y="4.5" textAnchor="middle" fontSize="5" fill="#fff" fontWeight="700">N</text>
+        </svg>
+      </button>
+
+      <div className="glass flex flex-col gap-0.5 rounded-2xl p-1">
+        <Btn label="放大" onClick={p.onZoomIn}><Plus className="h-5 w-5" /></Btn>
+        <Btn label="縮小" onClick={p.onZoomOut}><Minus className="h-5 w-5" /></Btn>
+      </div>
+
+      <div className="glass flex flex-col gap-0.5 rounded-2xl p-1">
+        <Btn label="返回全球視角" onClick={p.onHome}><Home className="h-5 w-5" /></Btn>
+        <Btn label="我的位置" onClick={p.onLocate}><LocateFixed className="h-5 w-5" /></Btn>
+        <Btn label={tilted ? '切換為俯視' : '切換為 3D 傾斜視角'} onClick={p.onToggleTilt} pressed={tilted}>
+          <span className="text-[11px] font-bold">{tilted ? '2D' : '3D'}</span>
+        </Btn>
+        <Btn label="自動旋轉" onClick={() => p.onAutoRotate(!p.autoRotate)} pressed={p.autoRotate}>
+          <RotateCw className="h-5 w-5" />
+        </Btn>
+      </div>
+
+      <div className="relative">
+        <div className="glass flex flex-col gap-0.5 rounded-2xl p-1">
+          <Btn label="圖層" onClick={() => setMenu(menu === 'layers' ? null : 'layers')} pressed={menu === 'layers'}>
+            <Layers className="h-5 w-5" />
+          </Btn>
+          <Btn
+            label={p.addMode ? '結束新增標記' : '新增標記（點擊地球放置）'}
+            onClick={() => {
+              const next = !p.addMode;
+              p.onAddMode(next);
+              setMenu(next ? 'marker' : null);
+            }}
+            pressed={p.addMode}
+          >
+            <MapPinPlus className="h-5 w-5" />
+          </Btn>
+          <Btn label={p.fullscreen ? '離開全螢幕' : '全螢幕'} onClick={p.onFullscreen}>
+            {p.fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
+          </Btn>
+        </div>
+
+        {menu === 'layers' && (
+          <div className="glass absolute top-0 right-full mr-2 w-60 rounded-2xl p-2 text-slate-100">
+            <p className="px-2 pt-1 pb-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">底圖</p>
+            {availableBaseLayers().map((l) => (
+              <button
+                key={l.id}
+                onClick={() => p.onBaseLayer(l.id)}
+                className={`flex w-full flex-col rounded-lg px-2 py-1.5 text-left hover:bg-white/5 ${
+                  p.baseLayer === l.id ? 'bg-cyan-400/15 ring-1 ring-cyan-300/40' : ''
+                }`}
+              >
+                <span className="text-sm">{l.name}</span>
+                <span className="text-[11px] text-slate-400">{l.hint}</span>
+              </button>
+            ))}
+            <div className="my-2 h-px bg-white/10" />
+            {p.labelsAllowed && (
+              <Toggle label="國界與地名" checked={p.labels} onChange={p.onLabels} icon={<Tags className="h-4 w-4 text-slate-400" />} />
+            )}
+            <Toggle label="3D 地形" checked={p.terrain} onChange={p.onTerrain} icon={<Mountain className="h-4 w-4 text-slate-400" />} />
+            <p className="flex items-center gap-1.5 px-2 pt-2 text-[11px] text-slate-500">
+              <Globe2 className="h-3 w-3" /> 右鍵拖曳或 Ctrl+左鍵 調整視角
+            </p>
+          </div>
+        )}
+
+        {menu === 'marker' && p.addMode && (
+          <div className="glass absolute top-0 right-full mr-2 w-56 rounded-2xl p-3 text-slate-100">
+            <p className="text-sm">點擊地球放置標記</p>
+            <p className="mt-0.5 text-[11px] text-slate-400">選擇標記顏色</p>
+            <div className="mt-2 grid grid-cols-4 gap-2">
+              {MARKER_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => p.onMarkerColor(c.hex)}
+                  className={`h-8 rounded-lg ring-offset-2 ring-offset-slate-900 ${p.markerColor === c.hex ? 'ring-2 ring-white' : ''}`}
+                  style={{ background: c.hex }}
+                  aria-label={`${c.name}色`}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
