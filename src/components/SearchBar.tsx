@@ -20,6 +20,7 @@ export function SearchBar({ onSelect, online }: Props) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const close = (e: PointerEvent) => {
@@ -33,6 +34,8 @@ export function SearchBar({ onSelect, online }: Props) {
     e.preventDefault();
     const q = query.trim();
     if (!q) return;
+    // 按下搜尋就收起手機鍵盤，讓地圖與結果完整露出
+    inputRef.current?.blur();
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -73,6 +76,7 @@ export function SearchBar({ onSelect, online }: Props) {
       <form onSubmit={submit} className="glass flex items-center gap-2 rounded-2xl px-3 py-2.5" role="search">
         <Search className="h-4 w-4 shrink-0 text-slate-400" />
         <input
+          ref={inputRef}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onFocus={() => (results.length || error) && setOpen(true)}
@@ -110,6 +114,7 @@ export function SearchBar({ onSelect, online }: Props) {
             <button
               key={r.id}
               onClick={() => {
+                inputRef.current?.blur();
                 setActiveId(r.id);
                 onSelect(r);
                 setOpen(false);
