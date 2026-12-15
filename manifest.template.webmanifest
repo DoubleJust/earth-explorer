@@ -1,7 +1,7 @@
 {
   "name": "Earth Explorer 地球探索",
   "short_name": "Earth Explorer",
-  "description": "互動式 3D 地球：搜尋地點、3D 地形、衛星影像、自訂標記",
+  "description": "互動式 3D 地球：搜尋地點、3D 地形、衛星影像、夜景、3D 飛行路線與個人飛行紀錄",
   "lang": "zh-Hant",
   "start_url": "./",
   "scope": "./",
