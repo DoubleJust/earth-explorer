@@ -293,6 +293,8 @@ export class EarthEngine {
 
   /** 畫面中心現在是不是夜晚（0 白天、1 夜晚）：決定放大後要不要換成深色街道圖 */
   private centerNightness() {
+    // 勾「全球燈光」時整個地球都當夜晚，放大一樣換深色街道圖
+    if (this.nightAll) return 1;
     const c = this.map.getCenter();
     return nightnessAt(c.lat, c.lng, this.simTime);
   }
@@ -315,6 +317,7 @@ export class EarthEngine {
   setNightAllLights(all: boolean) {
     this.nightAll = all;
     this.updateNightTiles();
+    this.updateNightStreets();
   }
 
   /** 只換夜景圖磚的時間參數；最多每 0.4 秒更新一次 */

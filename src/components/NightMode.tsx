@@ -136,7 +136,11 @@ export function NightPanel({ engine }: { engine: EarthEngine }) {
           </button>
           <button
             className="flex h-8 w-10 items-center justify-center rounded-lg bg-indigo-400/90 text-slate-900 hover:bg-indigo-300"
-            onClick={() => setPlaying((p) => !p)}
+            onClick={() => {
+              // 播放是看晨昏線移動，全球燈光會蓋掉晝夜差別，所以開始播放時自動取消
+              if (!playing) setAllLights(false);
+              setPlaying(!playing);
+            }}
             aria-label={playing ? '暫停' : '播放'}
           >
             {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
@@ -160,7 +164,10 @@ export function NightPanel({ engine }: { engine: EarthEngine }) {
         <input
           type="checkbox"
           checked={allLights}
-          onChange={(e) => setAllLights(e.target.checked)}
+          onChange={(e) => {
+            setAllLights(e.target.checked);
+            if (e.target.checked) setPlaying(false);
+          }}
           className="accent-indigo-400"
         />
         全球燈光（不分晝夜，類似 NASA Earth at Night 合成圖）
