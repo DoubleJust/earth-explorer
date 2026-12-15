@@ -3,10 +3,12 @@ import { ControlPanel } from './components/ControlPanel';
 import { GlobeView } from './components/GlobeView';
 import { MarkerCard, PlaceCard, type PlaceInfo } from './components/InfoCard';
 import { DayNightToggle, NightPanel } from './components/NightMode';
+import { FlightPanel } from './components/FlightPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { SearchBar } from './components/SearchBar';
 import { StatusBar } from './components/StatusBar';
 import { Toasts } from './components/Toasts';
+import { useFlights } from './hooks/useFlights';
 import { useMarkers } from './hooks/useMarkers';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useToasts } from './hooks/useToasts';
@@ -14,6 +16,9 @@ import { MARKER_COLORS } from './lib/config';
 import type { CameraState, EarthEngine, EngineEvents, GeoPoint } from './lib/engine';
 import { isAbort, reverseGeocode, zoomForHeight, type GeoResult } from './lib/geocode';
 import { defaultBaseLayer, layerHasOwnLabels, type BaseLayerId } from './lib/layerDefs';
+import { loadAirports, type Airport } from './lib/airports';
+import type { PlayState } from './lib/flightManager';
+import { buildSegments, findSegment } from './lib/flightSegments';
 
 type Selection = { kind: 'place'; info: PlaceInfo } | { kind: 'marker'; id: string } | null;
 
@@ -36,6 +41,13 @@ export default function App() {
   const [night, setNight] = useState(false);
   const [addMode, setAddMode] = useState(false);
   const [markerColor, setMarkerColor] = useState<string>(MARKER_COLORS[0].hex);
+  // 飛行路線
+  const flights = useFlights();
+  const [flightsOpen, setFlightsOpen] = useState(false);
+  const [airports, setAirports] = useState<Map<string, Airport> | null>(null);
+  const [airportsError, setAirportsError] = useState(false);
+  const [flightSel, setFlightSel] = useState<string | null>(null);
+  const [playState, setPlayState] = useState<PlayState>({ status: 'idle', index: 0, total: 0, currentId: null });
 
   const online = useOnlineStatus();
   const { toasts, push, dismiss } = useToasts();
@@ -107,6 +119,12 @@ export default function App() {
     () => ({
       onGlobeClick: handleGlobeClick,
       onMarkerClick: (id) => setSelection({ kind: 'marker', id }),
+      onRouteClick: (id) => {
+        setSelection(null);
+        setFlightsOpen(true);
+        setFlightSel(id);
+        engineRef.current?.flights.flyToSegment(id);
+      },
       onCursor: setCursor,
       onCamera: setCamera,
       onLoadProgress: setPending,
@@ -137,6 +155,39 @@ export default function App() {
   useEffect(() => {
     engine?.setAutoRotate(autoRotate);
   }, [engine, autoRotate]);
+
+  // ── 飛行路線：有存航線或打開面板時才下載機場資料
+  const hasFlights = flights.routes.length > 0 || flights.trips.length > 0;
+  useEffect(() => {
+    if (airports || (!flightsOpen && !hasFlights)) return;
+    let alive = true;
+    setAirportsError(false);
+    loadAirports().then(
+      (db) => alive && setAirports(db),
+      () => alive && setAirportsError(true),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [airports, flightsOpen, hasFlights]);
+  const segments = useMemo(() => buildSegments(flights.routes, flights.trips, airports), [flights.routes, flights.trips, airports]);
+  useEffect(() => {
+    engine?.flights.setSegments(segments);
+  }, [engine, segments]);
+  useEffect(() => {
+    engine?.flights.select(flightSel);
+  }, [engine, flightSel]);
+  useEffect(() => {
+    engine?.flights.setStateListener(setPlayState);
+  }, [engine]);
+  const selectedSegment = useMemo(
+    () => (flightSel ? findSegment(flightSel, flights.routes, flights.trips, airports) : null),
+    [flightSel, flights.routes, flights.trips, airports],
+  );
+  // 選取的航線被刪除：回到清單
+  useEffect(() => {
+    if (flightSel && airports && !selectedSegment) setFlightSel(null);
+  }, [flightSel, airports, selectedSegment]);
 
   // 首次載入逾時：仍讓使用者進入，並提示網路狀況
   useEffect(() => {
@@ -279,7 +330,38 @@ export default function App() {
               if (v) push('新增標記模式：點擊地球任一處放置標記');
             }}
             onMarkerColor={setMarkerColor}
+            flightsOpen={flightsOpen}
+            onFlights={(v) => {
+              setFlightsOpen(v);
+              if (v) {
+                setSelection(null);
+                setAddMode(false);
+                setAutoRotate(false);
+              }
+            }}
           />
+
+          {flightsOpen && (
+            <FlightPanel
+              engine={engine}
+              flights={flights}
+              airports={airports}
+              airportsError={airportsError}
+              segments={segments}
+              selected={selectedSegment}
+              onSelect={(id) => {
+                setFlightSel(id);
+                if (id) engine.flights.flyToSegment(id);
+              }}
+              play={playState}
+              // 地點／標記資訊卡跟面板在同一個位置：資訊卡開著時先把面板藏起來
+              hidden={selection !== null}
+              onClose={() => {
+                setFlightsOpen(false);
+                setFlightSel(null);
+              }}
+            />
+          )}
 
           {selection?.kind === 'place' && (
             <PlaceCard

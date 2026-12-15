@@ -20,6 +20,7 @@ function appVersion() {
 // public/ 裡要一起預先快取的檔案
 const PUBLIC_FILES = [
   'manifest.webmanifest',
+  'airports.json',
   'icons/favicon.png',
   'icons/icon-192.png',
   'icons/icon-512.png',

@@ -81,3 +81,42 @@ npm run dev
 - `src/lib/engine.ts`：`setNightMode()`、`setSimTime()`、`setNightAllLights()`；夜景樣式（衛星影像＋燈光圖層、夜間大氣光暈）
 - `src/components/NightMode.tsx`：白天／夜景切換鈕、時間面板
 - `src/App.tsx`、`src/components/ControlPanel.tsx`、`src/components/InfoCard.tsx`：接上切換狀態、圖層選單提示、手機版卡片位置
+
+## 飛行路線（3D Flight Routes）
+
+右側工具列的飛機按鈕打開「飛行路線」面板（電腦在左上、手機在下方）。
+
+- **3D 弧線**：兩個機場之間沿大圓（地表最短路徑）取樣，每點依 sin 曲線抬高（起降貼地、中間最高，最高點約為距離的 14%，上限 1,600 km），再畫成發光線條。地面另有一條同色虛線是航線在地表的投影。被地球擋住的部分會自動隱藏，跨換日線的航線（例如台北→洛杉磯）也連續。
+- **飛機**：沿著弧線飛行，機頭對準前進方向；沒在播放時，選取的航線中間會停一架飛機。
+- **航線搜尋**：Departure／Destination 輸入 IATA 三碼（TPE、NRT、FRA、LHR）、機場名稱、城市（英文，或台北、東京、巴黎等常用中文名）、國家（例如「日本」）。Add Route 新增、Clear Routes 清除全部自訂航線。可同時顯示多條。
+- **My Travel Routes**：新增旅行名稱、顏色，逐段填出發／抵達機場、航班編號、日期、時間；或在「快速輸入」打 `TPE → IST → ATH → DBV → VIE → MUC → TPE` 按「套用」自動拆成各段。每趟旅行一個顏色，整趟或單一段都可以隱藏；可編輯、刪除。
+- **點擊航線**：點地球上的弧線或機場點，面板顯示航線名稱、出發地、目的地、國家、大圓距離（km／mi）、航班資訊，攝影機平滑移到能看到整段的傾斜視角。
+- **播放**：依序播放全部顯示中的航線（或單一旅行、單一段）：每段先移動攝影機，再逐步畫線、飛機同步飛過去；可暫停、繼續、重播、停止。
+- **儲存**：所有航線與旅行存在瀏覽器 LocalStorage（`earth-explorer.flights.v1`），重新整理後仍在；不會上傳到任何伺服器。換手機或清除瀏覽器資料就不會保留。
+
+### 機場資料
+
+| 項目 | 內容 |
+|---|---|
+| 來源 | [OurAirports](https://ourairports.com/data/) `airports.csv`（公共領域） |
+| 收錄 | 有 IATA 三碼的大型、中型機場，以及有定期航班的小型機場，共約 5,300 座 |
+| 欄位 | IATA、機場名稱、城市、國家代碼、緯度、經度、規模 |
+| 檔案 | `public/airports.json`（約 390 KB，gzip 後約 150 KB），第一次打開面板或已有航線時才下載，之後離線可用 |
+| 更新 | 下載最新 `airports.csv` 後執行 `python -I scripts/build-airports.py <airports.csv> public/airports.json` |
+| 金鑰 | 不需要 |
+
+中文城市名稱只是對照表（`src/lib/zhAirportNames.ts`），座標一律來自 OurAirports；國名用瀏覽器內建的繁中翻譯。
+
+**注意**：航線是使用者自行建立的視覺化路線，不代表航空公司實際提供該航班；航班編號、日期、時間都是使用者自己輸入的紀錄，App 不會自行產生航班資訊。要顯示真實航班（時刻、延誤、即時位置）需要另外串接航班資料 API（通常要金鑰與付費方案）。
+
+### 技術說明與相關檔案
+
+這個版本用 MapLibre GL（不是 Cesium），所以 3D 弧線用 MapLibre 的自訂 WebGL 圖層自己畫：地球投影下 MapLibre 提供「單位球 → 螢幕」的矩陣，把每個點的經緯度（Cartographic）加上高度換成 3D 座標後投影，再在螢幕上展開成固定像素寬的發光帶；飛機是面向螢幕的貼圖（Billboard）。放大到 MapLibre 切成平面地圖時改用 Web Mercator 座標並跟著過渡比例混合。
+
+- `src/lib/flightGeo.ts`：大圓距離（haversine）、大圓插值、弧線高度、座標轉換
+- `src/lib/flightLayer.ts`：3D 弧線與飛機的 WebGL 圖層、點擊判斷
+- `src/lib/flightManager.ts`：地面虛線、機場點與標籤、攝影機取景、播放器（逐段繪製、暫停、重播）
+- `src/lib/airports.ts`、`src/lib/zhAirportNames.ts`：機場資料載入與搜尋
+- `src/lib/flightSegments.ts`、`src/hooks/useFlights.ts`：航線／旅行資料與 LocalStorage
+- `src/components/FlightPanel.tsx`：面板（搜尋、My Travel Routes、旅行編輯、航線資訊、播放控制）
+- `scripts/build-airports.py`：從 OurAirports 產生 `public/airports.json`

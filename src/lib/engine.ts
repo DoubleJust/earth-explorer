@@ -24,6 +24,7 @@ import {
   registerNightLights,
 } from './nightLights';
 import { buildNightStreets, lightsOpacity, streetOpacity, type NightStreetLayer } from './nightStreets';
+import { FlightManager } from './flightManager';
 
 // MapLibre 的解析工作在 Web Worker 執行；交給 Vite 打包成獨立檔案
 setWorkerUrl(workerUrl);
@@ -62,6 +63,8 @@ export interface Marker {
 export interface EngineEvents {
   onGlobeClick?: (p: GeoPoint, cameraHeight: number) => void;
   onMarkerClick?: (id: string) => void;
+  /** 點到飛行路線（弧線或機場點）：傳回航線 id */
+  onRouteClick?: (id: string) => void;
   onCursor?: (p: GeoPoint | null) => void;
   onCamera?: (s: CameraState) => void;
   onLoadProgress?: (pending: number) => void;
@@ -126,6 +129,8 @@ function terrainSources(): Record<string, SourceSpecification> {
  */
 export class EarthEngine {
   readonly map: MlMap;
+  /** 飛行路線（3D 弧線、機場、播放器） */
+  readonly flights: FlightManager;
   private events: EngineEvents;
   private baseId: BaseLayerId = 'street';
   private labels = true;
@@ -176,6 +181,9 @@ export class EarthEngine {
       maxTileCacheSize: IS_MOBILE ? 200 : null,
     });
     const map = this.map;
+    this.flights = new FlightManager(map);
+    // 換樣式後把 3D 弧線圖層加回去
+    map.on('styledata', () => this.flights.ensureLayer());
     if (import.meta.env.DEV) (window as unknown as { __earth: EarthEngine }).__earth = this;
     map.getCanvas().addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -494,6 +502,12 @@ export class EarthEngine {
       }
     }
 
+    // 飛行路線（虛線、機場點與標籤）放在最上層；字型沿用底圖樣式裡的
+    const font = base.layers.find((l) => l.type === 'symbol' && l.layout?.['text-font'])?.layout?.['text-font' as never];
+    const flight = this.flights.styleParts(font);
+    Object.assign(sources, flight.sources);
+    layers = [...layers, ...flight.layers];
+
     // 所有圖磚、TileJSON、字型都改走本機快取
     for (const src of Object.values(sources) as { url?: string; tiles?: string[] }[]) {
       if (src.url) src.url = toCached(src.url);
@@ -543,6 +557,16 @@ export class EarthEngine {
 
   private handleClick(e: MapMouseEvent) {
     if (performance.now() < this.suppressClickUntil) return;
+    // 點到飛行路線：直接顯示航線資訊，不查地名
+    const touch = (e.originalEvent as PointerEvent | undefined)?.pointerType === 'touch' || IS_MOBILE;
+    const route = this.flights.pick(e.point.x, e.point.y, touch);
+    if (route) {
+      clearTimeout(this.pendingClick);
+      this.pendingClick = 0;
+      this.lastClickAt = 0;
+      this.events.onRouteClick?.(route);
+      return;
+    }
     // 點兩下的第二下也會觸發 click（iPhone 不一定送 dblclick）：直接忽略
     const now = performance.now();
     const isSecondTap = now - this.lastClickAt < DOUBLE_TAP_MS + 100;
@@ -790,6 +814,7 @@ export class EarthEngine {
     clearTimeout(this.nightTimer);
     cancelAnimationFrame(this.rotateFrame);
     cancelAnimationFrame(this.cursorFrame);
+    this.flights.destroy();
     this.map.remove();
   }
 }

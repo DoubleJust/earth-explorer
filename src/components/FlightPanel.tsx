@@ -1,0 +1,731 @@
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronUp,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Pause,
+  Pencil,
+  Play,
+  Plane,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ROUTE_COLORS, legSegId, newId, routeSegId, type FlightLeg, type FlightsApi, type Trip } from '../hooks/useFlights';
+import { countryName, parseItinerary, searchAirports, shortCity, type Airport } from '../lib/airports';
+import type { EarthEngine } from '../lib/engine';
+import { distanceKm, fmtKm, fmtMi } from '../lib/flightGeo';
+import type { PlayState } from '../lib/flightManager';
+import type { SegmentInfo } from '../lib/flightSegments';
+
+interface Props {
+  engine: EarthEngine;
+  flights: FlightsApi;
+  airports: Map<string, Airport> | null;
+  airportsError: boolean;
+  /** 地圖上顯示中的航線（依播放順序） */
+  segments: SegmentInfo[];
+  selected: SegmentInfo | null;
+  onSelect: (id: string | null) => void;
+  play: PlayState;
+  hidden: boolean;
+  onClose: () => void;
+}
+
+const iconBtn = 'grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white';
+
+// ───────────────────────── 機場輸入框（自動完成） ─────────────────────────
+
+function AirportInput({
+  airports,
+  value,
+  onChange,
+  placeholder,
+  label,
+  compact,
+}: {
+  airports: Map<string, Airport> | null;
+  value: string;
+  onChange: (code: string) => void;
+  placeholder: string;
+  label: string;
+  compact?: boolean;
+}) {
+  const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const current = value ? airports?.get(value) : undefined;
+  const results = useMemo(() => (airports && text ? searchAirports(airports, text) : []), [airports, text]);
+
+  const pick = (a: Airport) => {
+    onChange(a.iata);
+    setText('');
+    setOpen(false);
+    (document.activeElement as HTMLElement | null)?.blur();
+  };
+
+  const shown = open ? text : current ? `${current.iata} · ${shortCity(current)}` : value;
+
+  return (
+    <div className="relative min-w-0 flex-1">
+      <input
+        value={shown}
+        onChange={(e) => {
+          setText(e.target.value);
+          setOpen(true);
+          setActive(0);
+        }}
+        onFocus={() => {
+          setText('');
+          setOpen(true);
+        }}
+        onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') setActive((i) => Math.min(i + 1, results.length - 1));
+          else if (e.key === 'ArrowUp') setActive((i) => Math.max(i - 1, 0));
+          else if (e.key === 'Enter' && results[active]) {
+            e.preventDefault();
+            pick(results[active]);
+          } else if (e.key === 'Escape') setOpen(false);
+        }}
+        placeholder={placeholder}
+        aria-label={label}
+        enterKeyHint="done"
+        autoCapitalize="characters"
+        autoCorrect="off"
+        spellCheck={false}
+        className={`w-full rounded-lg bg-white/10 px-2.5 text-slate-100 placeholder:text-slate-500 focus:ring-1 focus:ring-cyan-300/60 focus:outline-none ${
+          compact ? 'py-1 text-xs' : 'py-2 text-sm'
+        }`}
+      />
+      {open && text && (
+        <ul className="glass absolute top-full right-0 left-0 z-40 mt-1 max-h-64 min-w-[240px] overflow-y-auto rounded-xl p-1 shadow-xl">
+          {!airports && <li className="px-2 py-1.5 text-xs text-slate-400">機場資料載入中…</li>}
+          {airports && !results.length && <li className="px-2 py-1.5 text-xs text-slate-400">找不到符合的機場</li>}
+          {results.map((a, i) => (
+            <li key={a.iata}>
+              <button
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(a)}
+                className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left ${i === active ? 'bg-cyan-400/15' : 'hover:bg-white/5'}`}
+              >
+                <span className="w-9 shrink-0 font-mono text-sm font-semibold text-cyan-200">{a.iata}</span>
+                <span className="min-w-0">
+                  <span className="block truncate text-xs text-slate-100">{a.name}</span>
+                  <span className="block truncate text-[11px] text-slate-400">
+                    {a.city ? `${a.city}，` : ''}
+                    {countryName(a.country)}
+                  </span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// ───────────────────────── 航線資訊 ─────────────────────────
+
+function AirportBlock({ a, align }: { a: Airport; align: 'left' | 'right' }) {
+  return (
+    <div className={`min-w-0 flex-1 ${align === 'right' ? 'text-right' : ''}`}>
+      <div className="font-mono text-2xl font-bold tracking-wide text-white">{a.iata}</div>
+      <div className="truncate text-xs text-slate-200">{shortCity(a)}</div>
+      <div className="truncate text-[11px] text-slate-400" title={a.name}>
+        {a.name}
+      </div>
+      <div className="text-[11px] text-slate-500">{countryName(a.country)}</div>
+    </div>
+  );
+}
+
+function SegmentDetail({ seg, onBack, onPlay, onFly }: { seg: SegmentInfo; onBack: () => void; onPlay: () => void; onFly: () => void }) {
+  const leg = seg.leg;
+  const routeName = `${seg.from.iata} – ${seg.to.iata}`;
+  return (
+    <div className="px-3 pb-3">
+      <button onClick={onBack} className="mb-2 flex items-center gap-1 text-xs text-slate-400 hover:text-white">
+        <ArrowLeft className="h-3.5 w-3.5" /> 返回清單
+      </button>
+      <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+        <span className="h-2.5 w-2.5 rounded-full" style={{ background: seg.color, boxShadow: `0 0 8px ${seg.color}` }} />
+        Flight Path · {routeName}
+      </div>
+      <div className="mt-0.5 text-sm text-slate-100">
+        {seg.title}
+        {seg.kind === 'trip' && seg.legIndex !== undefined && (
+          <span className="text-slate-400">
+            {' '}
+            · 第 {seg.legIndex + 1}/{seg.legCount} 段
+          </span>
+        )}
+      </div>
+
+      <div className="mt-3 flex items-start gap-2">
+        <AirportBlock a={seg.from} align="left" />
+        <Plane className="mt-2 h-5 w-5 shrink-0 rotate-45 text-cyan-300" />
+        <AirportBlock a={seg.to} align="right" />
+      </div>
+
+      <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-xl bg-white/5 px-3 py-2 text-xs">
+        <dt className="text-slate-400">大圓距離</dt>
+        <dd className="font-mono text-slate-100">
+          {fmtKm(seg.km)} <span className="text-slate-400">（{fmtMi(seg.km)}）</span>
+        </dd>
+        {leg?.flight && (
+          <>
+            <dt className="text-slate-400">航班編號</dt>
+            <dd className="font-mono text-slate-100">{leg.flight}</dd>
+          </>
+        )}
+        {(leg?.date || leg?.time) && (
+          <>
+            <dt className="text-slate-400">日期時間</dt>
+            <dd className="font-mono text-slate-100">{[leg.date, leg.time].filter(Boolean).join(' ')}</dd>
+          </>
+        )}
+      </dl>
+
+      <div className="mt-3 flex gap-2">
+        <button onClick={onPlay} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-cyan-400 py-2 text-sm font-semibold text-slate-900 hover:bg-cyan-300">
+          <Play className="h-4 w-4" /> 播放這段
+        </button>
+        <button onClick={onFly} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-white/10 py-2 text-sm hover:bg-white/20">
+          <Crosshair className="h-4 w-4" /> 移到這段
+        </button>
+      </div>
+      <p className="mt-2 text-[10px] leading-snug text-slate-500">
+        航線是你自行建立的視覺化路線（兩機場間的大圓），不代表航空公司實際提供此航班；航班資訊為你自己輸入的紀錄。
+      </p>
+    </div>
+  );
+}
+
+// ───────────────────────── 旅行編輯 ─────────────────────────
+
+function TripEditor({
+  airports,
+  initial,
+  usedColors,
+  onSave,
+  onCancel,
+}: {
+  airports: Map<string, Airport> | null;
+  initial: Trip | null;
+  /** 其他航線已經用掉的顏色：新旅行預設挑沒用過的 */
+  usedColors: string[];
+  onSave: (t: Trip) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState(initial?.name ?? '');
+  const [color, setColor] = useState(
+    () => initial?.color ?? ROUTE_COLORS.find((c) => !usedColors.includes(c)) ?? ROUTE_COLORS[usedColors.length % ROUTE_COLORS.length],
+  );
+  const [legs, setLegs] = useState<FlightLeg[]>(initial?.legs ?? [{ id: newId(), from: '', to: '' }]);
+  const [itinerary, setItinerary] = useState('');
+  const [error, setError] = useState('');
+
+  const patch = (id: string, p: Partial<FlightLeg>) => setLegs((ls) => ls.map((l) => (l.id === id ? { ...l, ...p } : l)));
+
+  /** 「TPE MNL BNE TPE」→ 三段；已填的航班、日期依順序保留 */
+  const applyItinerary = () => {
+    const codes = parseItinerary(itinerary);
+    const bad = codes.filter((c) => !airports?.has(c));
+    if (codes.length < 2) return setError('請輸入至少兩個機場代碼，例如 TPE MNL BNE TPE');
+    if (bad.length) return setError(`找不到機場代碼：${bad.join('、')}`);
+    setError('');
+    setLegs((old) => codes.slice(1).map((to, i) => ({ ...(old[i] ?? { id: newId() }), from: codes[i], to })));
+  };
+
+  const save = () => {
+    const valid = legs.filter((l) => l.from || l.to);
+    if (!valid.length) return setError('至少要有一段航線');
+    for (const [i, l] of valid.entries()) {
+      if (!airports?.has(l.from) || !airports.has(l.to)) return setError(`第 ${i + 1} 段的出發或抵達機場還沒選`);
+      if (l.from === l.to) return setError(`第 ${i + 1} 段的出發與抵達是同一個機場`);
+    }
+    onSave({
+      id: initial?.id ?? newId(),
+      name: name.trim() || `${valid[0].from} 旅行`,
+      color,
+      legs: valid.map((l) => ({ ...l, flight: l.flight?.trim().toUpperCase() || undefined })),
+      hidden: initial?.hidden,
+      createdAt: initial?.createdAt ?? Date.now(),
+    });
+  };
+
+  const field = 'w-full rounded-lg bg-white/10 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-300/60';
+
+  return (
+    <div className="space-y-3 px-3 pb-3">
+      <div className="flex items-center gap-2">
+        <button onClick={onCancel} className={iconBtn} aria-label="返回">
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+        <span className="text-sm font-semibold">{initial ? '編輯旅行' : '新增旅行'}</span>
+      </div>
+
+      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="旅行名稱，例如：2024 歐洲自由行" className={`${field} py-2 text-sm`} />
+
+      <div className="flex items-center gap-2">
+        <span className="text-xs text-slate-400">顏色</span>
+        {ROUTE_COLORS.map((c) => (
+          <button
+            key={c}
+            onClick={() => setColor(c)}
+            className={`h-6 w-6 rounded-full ring-offset-2 ring-offset-slate-900 ${color === c ? 'ring-2 ring-white' : ''}`}
+            style={{ background: c }}
+            aria-label={`顏色 ${c}`}
+          />
+        ))}
+      </div>
+
+      <div className="rounded-xl bg-white/5 p-2">
+        <p className="mb-1 text-[11px] text-slate-400">快速輸入整段行程（用空白或箭頭分隔機場代碼）</p>
+        <div className="flex gap-2">
+          <input
+            value={itinerary}
+            onChange={(e) => setItinerary(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && applyItinerary()}
+            placeholder="TPE → IST → ATH → TPE"
+            className={`${field} font-mono`}
+            autoCapitalize="characters"
+          />
+          <button onClick={applyItinerary} className="shrink-0 rounded-lg bg-white/10 px-3 text-xs hover:bg-white/20">
+            套用
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        {legs.map((l, i) => (
+          <div key={l.id} className="rounded-xl bg-white/5 p-2">
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-slate-400">第 {i + 1} 段</span>
+              {legs.length > 1 && (
+                <button onClick={() => setLegs((ls) => ls.filter((x) => x.id !== l.id))} className="text-slate-500 hover:text-red-300" aria-label={`刪除第 ${i + 1} 段`}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <AirportInput airports={airports} value={l.from} onChange={(c) => patch(l.id, { from: c })} placeholder="出發" label={`第 ${i + 1} 段出發機場`} compact />
+              <Plane className="h-3.5 w-3.5 shrink-0 rotate-45 text-slate-500" />
+              <AirportInput airports={airports} value={l.to} onChange={(c) => patch(l.id, { to: c })} placeholder="抵達" label={`第 ${i + 1} 段抵達機場`} compact />
+            </div>
+            <div className="mt-1.5 grid grid-cols-[1fr_1.2fr_0.9fr] gap-1.5">
+              <input value={l.flight ?? ''} onChange={(e) => patch(l.id, { flight: e.target.value })} placeholder="航班 BR198" className={`${field} font-mono`} aria-label="航班編號" />
+              <input type="date" value={l.date ?? ''} onChange={(e) => patch(l.id, { date: e.target.value })} className={field} aria-label="日期" />
+              <input type="time" value={l.time ?? ''} onChange={(e) => patch(l.id, { time: e.target.value })} className={field} aria-label="時間" />
+            </div>
+          </div>
+        ))}
+        <button
+          onClick={() => setLegs((ls) => [...ls, { id: newId(), from: ls[ls.length - 1]?.to ?? '', to: '' }])}
+          className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-white/20 py-1.5 text-xs text-slate-300 hover:bg-white/5"
+        >
+          <Plus className="h-3.5 w-3.5" /> 加一段
+        </button>
+      </div>
+
+      {error && <p className="rounded-lg bg-red-500/15 px-2 py-1 text-xs text-red-200">{error}</p>}
+
+      <div className="flex gap-2">
+        <button onClick={save} className="flex-1 rounded-lg bg-cyan-400 py-2 text-sm font-semibold text-slate-900 hover:bg-cyan-300">
+          儲存航線
+        </button>
+        <button onClick={onCancel} className="rounded-lg bg-white/10 px-4 py-2 text-sm hover:bg-white/20">
+          取消
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ───────────────────────── 主面板 ─────────────────────────
+
+function Row({
+  color,
+  title,
+  sub,
+  hidden,
+  onClick,
+  actions,
+}: {
+  color: string;
+  title: ReactNode;
+  sub?: ReactNode;
+  hidden?: boolean;
+  onClick: () => void;
+  actions: ReactNode;
+}) {
+  return (
+    <div className={`flex items-center gap-1 rounded-lg pr-1 hover:bg-white/5 ${hidden ? 'opacity-45' : ''}`}>
+      <button onClick={onClick} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left">
+        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color, boxShadow: hidden ? undefined : `0 0 6px ${color}` }} />
+        <span className="min-w-0">
+          <span className="block truncate font-mono text-[13px] text-slate-100">{title}</span>
+          {sub && <span className="block truncate text-[11px] text-slate-400">{sub}</span>}
+        </span>
+      </button>
+      {actions}
+    </div>
+  );
+}
+
+export function FlightPanel(p: Props) {
+  const { flights, airports } = p;
+  const [tab, setTab] = useState<'search' | 'trips'>(() => (flights.trips.length && !flights.routes.length ? 'trips' : 'search'));
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [editing, setEditing] = useState<Trip | 'new' | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [lastQueue, setLastQueue] = useState<string[]>([]);
+  const ref = useRef<HTMLDivElement>(null);
+
+  // 把面板大小告訴地圖：攝影機取景時避開面板
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const root = document.documentElement.style;
+    const ro = new ResizeObserver(() => {
+      const visible = el.offsetParent !== null;
+      root.setProperty('--flight-h', visible ? `${el.offsetHeight + 16}px` : '0px');
+      root.setProperty('--flight-w', visible ? `${el.offsetWidth + 16}px` : '0px');
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.setProperty('--flight-h', '0px');
+      root.setProperty('--flight-w', '0px');
+    };
+  }, []);
+
+  const km = (a: string, b: string) => {
+    const x = airports?.get(a);
+    const y = airports?.get(b);
+    return x && y ? distanceKm(x, y) : null;
+  };
+
+  const addRoute = () => {
+    if (!from || !to || from === to) return;
+    flights.addRoute(from, to);
+    setTo('');
+  };
+
+  const playAll = () => {
+    const ids = p.segments.map((s) => s.id);
+    setLastQueue(ids);
+    p.engine.flights.play(ids);
+  };
+  const playIds = (ids: string[]) => {
+    setLastQueue(ids);
+    p.engine.flights.play(ids);
+  };
+  const { status, index, total, currentId } = p.play;
+  const current = currentId ? p.segments.find((s) => s.id === currentId) : null;
+  const playing = status === 'playing';
+
+  const onPlayPause = () => {
+    if (status === 'playing') p.engine.flights.pause();
+    else if (status === 'paused') p.engine.flights.resume();
+    else playAll();
+  };
+
+  let body: ReactNode;
+  if (editing) {
+    body = (
+      <TripEditor
+        airports={airports}
+        initial={editing === 'new' ? null : editing}
+        usedColors={[...flights.routes.map((r) => r.color), ...flights.trips.map((t) => t.color)]}
+        onCancel={() => setEditing(null)}
+        onSave={(t) => {
+          flights.saveTrip(t);
+          setEditing(null);
+          setTab('trips');
+          // 存好後直接播放這趟旅行
+          window.setTimeout(() => playIds(t.legs.map((l) => legSegId(t, l))), 50);
+        }}
+      />
+    );
+  } else if (p.selected) {
+    const sel = p.selected;
+    body = (
+      <SegmentDetail
+        seg={sel}
+        onBack={() => p.onSelect(null)}
+        onPlay={() => playIds([sel.id])}
+        onFly={() => p.engine.flights.flyToSegment(sel.id)}
+      />
+    );
+  } else {
+    body = (
+      <>
+        <div className="mx-3 mb-2 flex rounded-xl bg-white/5 p-0.5 text-xs">
+          {(
+            [
+              ['search', '航線搜尋'],
+              ['trips', 'My Travel Routes'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              onClick={() => setTab(k)}
+              className={`flex-1 rounded-lg py-1.5 ${tab === k ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-white'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'search' ? (
+          <div className="px-3 pb-3">
+            <div className="flex items-center gap-1.5">
+              <AirportInput airports={airports} value={from} onChange={setFrom} placeholder="Departure 出發" label="出發機場" />
+              <button
+                className={iconBtn}
+                onClick={() => {
+                  setFrom(to);
+                  setTo(from);
+                }}
+                aria-label="對調出發與抵達"
+                title="對調"
+              >
+                <ArrowLeftRight className="h-4 w-4" />
+              </button>
+              <AirportInput airports={airports} value={to} onChange={setTo} placeholder="Destination 抵達" label="抵達機場" />
+            </div>
+            <p className="mt-1 text-[10px] text-slate-500">可輸入 IATA 三碼（TPE、NRT）、機場名稱、城市（台北、Paris）或國家</p>
+            <div className="mt-2 flex gap-2">
+              <button
+                onClick={addRoute}
+                disabled={!from || !to || from === to}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-cyan-400 py-2 text-sm font-semibold text-slate-900 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Plus className="h-4 w-4" /> Add Route
+              </button>
+              <button
+                onClick={() => {
+                  if (flights.routes.length && confirm(`清除全部 ${flights.routes.length} 條自訂航線？（My Travel Routes 不受影響）`)) flights.clearRoutes();
+                }}
+                disabled={!flights.routes.length}
+                className="rounded-lg bg-white/10 px-3 py-2 text-sm hover:bg-white/20 disabled:opacity-40"
+              >
+                Clear Routes
+              </button>
+            </div>
+            {from && to && from === to && <p className="mt-1 text-xs text-amber-300">出發與抵達是同一個機場</p>}
+
+            <div className="mt-3 space-y-0.5">
+              {!flights.routes.length && <p className="px-1 text-xs text-slate-500">還沒有航線。選好出發與抵達機場後按 Add Route。</p>}
+              {flights.routes.map((r) => {
+                const d = km(r.from, r.to);
+                return (
+                  <Row
+                    key={r.id}
+                    color={r.color}
+                    hidden={r.hidden}
+                    title={`${r.from} → ${r.to}`}
+                    sub={d ? fmtKm(d) : '機場資料載入中'}
+                    onClick={() => {
+                      if (r.hidden) flights.toggleRoute(r.id);
+                      p.onSelect(routeSegId(r));
+                    }}
+                    actions={
+                      <>
+                        <button className={iconBtn} onClick={() => flights.toggleRoute(r.id)} aria-label={r.hidden ? '顯示' : '隱藏'} title={r.hidden ? '顯示' : '隱藏'}>
+                          {r.hidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                        <button className={iconBtn} onClick={() => flights.removeRoute(r.id)} aria-label="刪除" title="刪除">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
+                    }
+                  />
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="px-3 pb-3">
+            <button
+              onClick={() => setEditing('new')}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-400 py-2 text-sm font-semibold text-slate-900 hover:bg-cyan-300"
+            >
+              <Plus className="h-4 w-4" /> 新增旅行
+            </button>
+            {!flights.trips.length && (
+              <p className="mt-2 px-1 text-xs text-slate-500">記錄去過的旅行，例如 TPE → MNL → BNE → TPE，每一段都會畫在地球上。資料只存在這台裝置的瀏覽器裡。</p>
+            )}
+            <div className="mt-2 space-y-2">
+              {flights.trips.map((t) => {
+                const total = t.legs.reduce((s, l) => s + (km(l.from, l.to) ?? 0), 0);
+                const path = [t.legs[0]?.from, ...t.legs.map((l) => l.to)].filter(Boolean).join(' → ');
+                return (
+                  <div key={t.id} className={`rounded-xl bg-white/5 p-1 ${t.hidden ? 'opacity-50' : ''}`}>
+                    <div className="flex items-center gap-1">
+                      <span className="ml-2 h-3 w-3 shrink-0 rounded-full" style={{ background: t.color, boxShadow: `0 0 8px ${t.color}` }} />
+                      <div className="min-w-0 flex-1 px-1">
+                        <div className="truncate text-sm text-slate-100">{t.name}</div>
+                        <div className="truncate font-mono text-[11px] text-slate-400" title={path}>
+                          {path}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {t.legs.length} 段 · {fmtKm(total)}
+                        </div>
+                      </div>
+                      <button
+                        className={iconBtn}
+                        onClick={() => {
+                          if (t.hidden) flights.toggleTrip(t.id);
+                          window.setTimeout(() => playIds(t.legs.filter((l) => !l.hidden).map((l) => legSegId(t, l))), 50);
+                        }}
+                        aria-label="播放這趟旅行"
+                        title="播放這趟旅行"
+                      >
+                        <Play className="h-4 w-4" />
+                      </button>
+                      <button className={iconBtn} onClick={() => flights.toggleTrip(t.id)} aria-label={t.hidden ? '顯示' : '隱藏'} title={t.hidden ? '顯示' : '隱藏'}>
+                        {t.hidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                      <button className={iconBtn} onClick={() => setEditing(t)} aria-label="編輯" title="編輯">
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        className={iconBtn}
+                        onClick={() => confirm(`刪除「${t.name}」？此動作無法復原。`) && flights.removeTrip(t.id)}
+                        aria-label="刪除"
+                        title="刪除"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                    {!t.hidden && (
+                      <div className="mt-1 border-t border-white/5 pt-1">
+                        {t.legs.map((l, i) => {
+                          const d = km(l.from, l.to);
+                          const extra = [l.flight, l.date, l.time].filter(Boolean).join(' · ');
+                          return (
+                            <Row
+                              key={l.id}
+                              color={t.color}
+                              hidden={l.hidden}
+                              title={`${i + 1}. ${l.from} → ${l.to}`}
+                              sub={[d ? fmtKm(d) : '', extra].filter(Boolean).join(' · ')}
+                              onClick={() => {
+                                if (l.hidden) flights.toggleLeg(t.id, l.id);
+                                p.onSelect(legSegId(t, l));
+                              }}
+                              actions={
+                                <button
+                                  className={iconBtn}
+                                  onClick={() => flights.toggleLeg(t.id, l.id)}
+                                  aria-label={l.hidden ? '顯示這段' : '隱藏這段'}
+                                  title={l.hidden ? '顯示這段' : '隱藏這段'}
+                                >
+                                  {l.hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                                </button>
+                              }
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div
+      ref={ref}
+      className={`glass absolute inset-x-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1rem)] z-30 flex max-h-[45vh] flex-col rounded-2xl text-slate-100 sm:inset-x-auto sm:top-[4.75rem] sm:bottom-auto sm:left-4 sm:w-[360px] sm:max-h-[calc(100vh-9rem)] ${
+        p.hidden ? 'hidden' : ''
+      }`}
+    >
+      {/* 標題列＋播放控制 */}
+      <div className="flex items-center gap-1 px-3 pt-2.5 pb-2">
+        <Plane className="h-4 w-4 text-cyan-300" />
+        <span className="flex-1 text-sm font-semibold">飛行路線</span>
+        <button className={iconBtn} onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? '展開' : '收合'} title={collapsed ? '展開' : '收合'}>
+          {collapsed ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </button>
+        <button className={iconBtn} onClick={p.onClose} aria-label="關閉飛行路線" title="關閉">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="mx-3 mb-2 flex items-center gap-2 rounded-xl bg-white/5 p-1.5">
+        <button
+          onClick={onPlayPause}
+          disabled={!p.segments.length}
+          className="grid h-8 w-10 place-items-center rounded-lg bg-cyan-400 text-slate-900 hover:bg-cyan-300 disabled:opacity-40"
+          aria-label={playing ? '暫停' : '播放'}
+          title={playing ? '暫停' : status === 'paused' ? '繼續' : '依序播放全部航線'}
+        >
+          {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+        </button>
+        <button
+          onClick={() => playIds(lastQueue.length && status !== 'idle' ? lastQueue : p.segments.map((s) => s.id))}
+          disabled={!p.segments.length}
+          className={`${iconBtn} disabled:opacity-40`}
+          aria-label="重播"
+          title="重播"
+        >
+          <RotateCcw className="h-4 w-4" />
+        </button>
+        <div className="min-w-0 flex-1 text-[11px] leading-tight">
+          {status === 'idle' || status === 'done' ? (
+            <span className="text-slate-400">
+              {p.segments.length ? `${status === 'done' ? '播放完畢 · ' : ''}共 ${p.segments.length} 段航線` : '尚無顯示中的航線'}
+            </span>
+          ) : (
+            <>
+              <span className="block text-slate-300">
+                {status === 'paused' ? '已暫停' : '播放中'} · 第 {index + 1}/{total} 段
+              </span>
+              {current && (
+                <span className="block truncate font-mono text-slate-100">
+                  {current.from.iata} → {current.to.iata} · {fmtKm(current.km)}
+                </span>
+              )}
+            </>
+          )}
+        </div>
+        {status !== 'idle' && (
+          <button onClick={() => p.engine.flights.stop()} className="rounded-lg bg-white/10 px-2 py-1 text-[11px] hover:bg-white/20">
+            停止
+          </button>
+        )}
+      </div>
+
+      {!collapsed && (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {p.airportsError && (
+            <p className="mx-3 mb-2 rounded-lg bg-red-500/15 px-2 py-1 text-xs text-red-200">機場資料載入失敗，請檢查網路後重新打開此面板。</p>
+          )}
+          {body}
+          <p className="px-3 pb-2 text-[10px] text-slate-600">
+            機場資料：
+            <a href="https://ourairports.com/data/" target="_blank" rel="noopener" className="underline">
+              OurAirports
+            </a>
+            （公共領域）
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -8,6 +8,7 @@ import {
   Minimize,
   Minus,
   Mountain,
+  Plane,
   Plus,
   RotateCw,
   Tags,
@@ -42,6 +43,8 @@ interface Props {
   onTerrain: (v: boolean) => void;
   onAddMode: (v: boolean) => void;
   onMarkerColor: (hex: string) => void;
+  flightsOpen: boolean;
+  onFlights: (open: boolean) => void;
 }
 
 function Btn({
@@ -125,6 +128,9 @@ export function ControlPanel(p: Props) {
             pressed={p.addMode}
           >
             <MapPinPlus className="h-5 w-5" />
+          </Btn>
+          <Btn label="飛行路線" onClick={() => p.onFlights(!p.flightsOpen)} pressed={p.flightsOpen}>
+            <Plane className="h-5 w-5" />
           </Btn>
           <Btn label={p.fullscreen ? '離開全螢幕' : '全螢幕'} onClick={p.onFullscreen}>
             {p.fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
