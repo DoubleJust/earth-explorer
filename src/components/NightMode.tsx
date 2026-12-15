@@ -92,7 +92,7 @@ export function NightPanel({ engine }: { engine: EarthEngine }) {
   return (
     <div
       ref={ref}
-      className="glass absolute right-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1rem)] left-3 z-20 rounded-2xl p-3 text-slate-100 sm:right-auto sm:w-[380px] lg:right-20 lg:bottom-7 lg:left-auto"
+      className="glass absolute right-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1rem)] left-3 z-20 rounded-2xl p-3 text-slate-100 sm:right-auto sm:w-[380px] 2xl:bottom-7 2xl:left-1/2 2xl:-translate-x-1/2"
     >
       <div className="flex items-start justify-between gap-2">
         <div>

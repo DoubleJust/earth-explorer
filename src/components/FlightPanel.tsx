@@ -887,7 +887,7 @@ export function FlightPanel(p: Props) {
   return (
     <div
       ref={ref}
-      className={`glass absolute inset-x-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1rem)] z-30 flex max-h-[45vh] flex-col rounded-2xl text-slate-100 sm:inset-x-auto sm:top-[4.75rem] sm:bottom-auto sm:left-4 sm:w-[360px] sm:max-h-[calc(100vh-9rem)] ${
+      className={`glass absolute inset-x-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1rem)] z-30 flex max-h-[45vh] flex-col rounded-2xl text-slate-100 sm:inset-x-auto sm:top-[4.75rem] sm:bottom-auto sm:left-4 sm:w-[360px] sm:max-h-[calc(100vh-9rem-var(--night-h,0px))] 2xl:max-h-[calc(100vh-9rem)] ${
         p.hidden ? 'hidden' : ''
       }`}
     >
