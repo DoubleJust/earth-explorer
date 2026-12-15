@@ -153,7 +153,7 @@ export function ControlPanel(p: Props) {
         </div>
 
         {menu === 'layers' && (
-          <div className="glass absolute top-0 right-full mr-2 w-60 rounded-2xl p-2 text-slate-100">
+          <div className="glass absolute top-0 right-full mr-2 max-h-[calc(100dvh-6rem)] w-60 overflow-y-auto rounded-2xl p-2 text-slate-100 sm:top-auto sm:bottom-0">
             <p className="px-2 pt-1 pb-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">底圖</p>
             {p.night && (
               <p className="mx-2 mb-1.5 rounded-lg bg-indigo-400/15 px-2 py-1 text-[11px] text-indigo-200">

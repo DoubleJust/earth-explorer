@@ -83,10 +83,18 @@ precision highp float;
 const float BMAX = 0.6;
 in vec2 v_ndc;
 out vec4 o;
+// 整數雜湊（PCG3D）：同一個格點不論從哪一格算都得到完全相同的值。
+// 之前用浮點雜湊，大座標下 GPU 對同一格點的計算精度不一致，相鄰格子接不起來，天空會出現方塊。
+uvec3 pcg3d(uvec3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v;
+}
 float h(vec3 p) {
-  p = fract(p * 0.3183099 + 0.1);
-  p *= 17.0;
-  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+  uvec3 u = uvec3(ivec3(p) + 65536);
+  return float(pcg3d(u).x >> 8u) / 16777215.0;
 }
 float noise(vec3 x) {
   vec3 i = floor(x);
@@ -113,9 +121,9 @@ void main() {
   float b = (uv.y - 0.5) * 2.0 * BMAX;
   vec3 p = vec3(cos(l) * cos(b), sin(l) * cos(b), sin(b));
   float core = exp(-pow(l / 0.75, 2.0));
-  float width = 0.075 + 0.12 * core;
+  float width = 0.06 + 0.085 * core;
   float band = exp(-pow(b / width, 2.0)) * (0.45 + 0.55 * core);
-  float halo = exp(-pow(b / (width * 2.8), 2.0)) * 0.14;
+  float halo = exp(-pow(b / (width * 2.4), 2.0)) * 0.08;
   float cloud = fbm(p * 6.0 + 10.0, 8);
   float clumps = pow(clamp(cloud * 1.4 - 0.28, 0.0, 1.0), 1.9);
   // 細碎顆粒：大量看不清的遠方恆星
@@ -169,6 +177,8 @@ export class StarfieldLayer implements CustomLayerInterface {
 
   onAdd(map: MlMap, gl: WebGL2RenderingContext) {
     this.map = map;
+    // 換樣式時圖層會被移除再加回來（貼圖也重建）：一定要重新產生銀河，否則畫到的是未初始化的貼圖（會出現方塊）
+    this.mwReady = false;
     const sh = (type: number, src: string) => {
       const s = gl.createShader(type)!;
       gl.shaderSource(s, src);
@@ -199,7 +209,8 @@ export class StarfieldLayer implements CustomLayerInterface {
     this.tex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, MW_W, MW_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    // 不用 mipmap：天空上只會被放大；mipmap 在 atan 接縫與銀河帶邊界算出錯誤的層級，會出現方塊
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -228,8 +239,6 @@ export class StarfieldLayer implements CustomLayerInterface {
     gl.deleteFramebuffer(fb);
     gl.viewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
     if (scissor) gl.enable(gl.SCISSOR_TEST);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex!);
-    gl.generateMipmap(gl.TEXTURE_2D);
     this.mwReady = true;
   }
 

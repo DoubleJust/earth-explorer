@@ -137,6 +137,36 @@ function guilloche(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.restore();
 }
 
+/**
+ * 地圖中心經度：地圖左右的接縫優先放在大西洋（西經 25°，美洲在右邊，跟範例一樣），
+ * 有航線跨大西洋就改放太平洋（東經 170°）；兩邊都有航線時，放在航線最少經過的經度。
+ */
+function mapCenterLon(legs: Leg[]): number {
+  const crossings = (seam: number) => {
+    let n = 0;
+    for (const l of legs) {
+      const pts = greatCircle(l.a, l.b, 48);
+      for (let i = 1; i < pts.length; i++) {
+        const a = ((((pts[i - 1].lon - seam + 180) % 360) + 360) % 360) - 180;
+        const b = ((((pts[i].lon - seam + 180) % 360) + 360) % 360) - 180;
+        if (Math.sign(a) !== Math.sign(b) && Math.abs(a - b) < 90) n++;
+      }
+    }
+    return n;
+  };
+  for (const seam of [-25, 170]) if (!crossings(seam)) return seam + 180 > 180 ? seam - 180 : seam + 180;
+  let best = -25;
+  let bestN = Infinity;
+  for (let seam = -180; seam < 180; seam += 5) {
+    const n = crossings(seam);
+    if (n < bestN) {
+      bestN = n;
+      best = seam;
+    }
+  }
+  return best + 180 > 180 ? best - 180 : best + 180;
+}
+
 export async function renderPassport(input: PassportInput): Promise<HTMLCanvasElement> {
   const { trips, airports, airlines } = input;
   const legs = collectLegs(trips, airports);
@@ -158,10 +188,10 @@ export async function renderPassport(input: PassportInput): Promise<HTMLCanvasEl
 
   // 護照本體（上下兩頁）
   const x0 = 36;
-  const y0 = 330;
+  const y0 = 250;
   const cw = W - 72;
-  const ch = 1330;
-  const fold = y0 + 660;
+  const ch = 1450;
+  const fold = y0 + 780;
   ctx.save();
   ctx.shadowColor = 'rgba(30,41,59,0.18)';
   ctx.shadowBlur = 50;
@@ -246,30 +276,25 @@ export async function renderPassport(input: PassportInput): Promise<HTMLCanvasEl
   ctx.rotate(Math.PI / 2);
   ctx.font = `700 46px ${SANS}`;
   ctx.lineWidth = 1.6;
-  ctx.strokeStyle = 'rgba(100,116,139,0.35)';
+  ctx.strokeStyle = 'rgba(100,116,139,0.25)';
   ctx.strokeText('EARTH EXPLORER', 0, 0);
   ctx.restore();
 
   // 世界地圖（等距圓柱投影，經度中心取航線的平均經度）
   const mx = x0 + 90;
   const mw = cw - 120;
-  // 北邊留到 88°：格陵蘭、北極群島（最北約 83°）完整顯示並留點空間；南極洲不畫
-  const latTop = 88;
-  const latBot = -58;
-  const mh = (mw * (latTop - latBot)) / 360;
-  const my = y0 + 105;
-  const lons = legs.flatMap((l) => [l.a.lon, l.b.lon]);
-  const lon0 = lons.length
-    ? (Math.atan2(
-        lons.reduce((s, v) => s + Math.sin((v * Math.PI) / 180), 0),
-        lons.reduce((s, v) => s + Math.cos((v * Math.PI) / 180), 0),
-      ) *
-        180) /
-      Math.PI
-    : 120;
+  // Miller 圓柱投影：高緯度往上拉長（跟一般世界地圖、範例圖一樣），北極圈的陸地不會被壓扁；南極洲不畫
+  const latTop = 84;
+  const latBot = -57;
+  const miller = (lat: number) => 1.25 * Math.log(Math.tan(Math.PI / 4 + 0.4 * ((lat * Math.PI) / 180)));
+  const yTop = miller(latTop);
+  const yBot = miller(latBot);
+  const mh = (mw * (yTop - yBot)) / (2 * Math.PI);
+  const my = y0 + 100;
+  const lon0 = mapCenterLon(legs);
   const wrap = (v: number) => ((((v + 180) % 360) + 360) % 360) - 180;
   const px = (lon: number) => mx + ((lon - lon0 + 180) / 360) * mw;
-  const py = (lat: number) => my + ((latTop - lat) / (latTop - latBot)) * mh;
+  const py = (lat: number) => my + ((yTop - miller(Math.max(latBot - 3, Math.min(latTop + 3, lat)))) / (yTop - yBot)) * mh;
 
   ctx.save();
   ctx.beginPath();
