@@ -13,13 +13,22 @@ export function LoadingScreen({ visible, error }: Props) {
       aria-hidden={!visible && !error}
     >
       <div className="flex max-w-sm flex-col items-center gap-6 px-6 text-center">
-        <div className="relative h-24 w-24">
-          <div className="absolute inset-0 rounded-full bg-gradient-to-br from-cyan-400/40 via-blue-600/30 to-indigo-900/40 blur-xl" />
-          <div className="absolute inset-2 rounded-full border border-cyan-300/30 bg-gradient-to-br from-sky-500 via-blue-700 to-slate-900 shadow-[inset_-12px_-10px_30px_rgba(0,0,0,0.7)]" />
+        <div className="relative h-52 w-52">
+          {/* 金屬地球：邊緣用放射狀遮罩淡進背景 */}
+          <img
+            src={`${import.meta.env.BASE_URL}loading-globe.jpg`}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover"
+            style={{
+              animation: 'globe-float 4s ease-in-out infinite',
+              maskImage: 'radial-gradient(circle at 50% 50%, #000 52%, transparent 71%)',
+              WebkitMaskImage: 'radial-gradient(circle at 50% 50%, #000 52%, transparent 71%)',
+            }}
+          />
           {!error && (
             <div
-              className="absolute -inset-1 rounded-full border-2 border-transparent border-t-cyan-300"
-              style={{ animation: 'spin-slow 1.2s linear infinite' }}
+              className="absolute inset-1 rounded-full border-2 border-transparent border-t-amber-200/70"
+              style={{ animation: 'spin-slow 1.6s linear infinite' }}
             />
           )}
         </div>

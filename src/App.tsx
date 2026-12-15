@@ -17,6 +17,7 @@ import type { CameraState, EarthEngine, EngineEvents, GeoPoint } from './lib/eng
 import { isAbort, reverseGeocode, zoomForHeight, type GeoResult } from './lib/geocode';
 import { defaultBaseLayer, layerHasOwnLabels, type BaseLayerId } from './lib/layerDefs';
 import { loadAirports, type Airport } from './lib/airports';
+import { loadAirlines, type AirlineDb } from './lib/airlines';
 import type { PlayState } from './lib/flightManager';
 import { buildSegments, findSegment } from './lib/flightSegments';
 
@@ -46,6 +47,7 @@ export default function App() {
   const [flightsOpen, setFlightsOpen] = useState(false);
   const [airports, setAirports] = useState<Map<string, Airport> | null>(null);
   const [airportsError, setAirportsError] = useState(false);
+  const [airlines, setAirlines] = useState<AirlineDb | null>(null);
   const [flightSel, setFlightSel] = useState<string | null>(null);
   const [playState, setPlayState] = useState<PlayState>({ status: 'idle', index: 0, total: 0, currentId: null });
 
@@ -165,6 +167,11 @@ export default function App() {
     loadAirports().then(
       (db) => alive && setAirports(db),
       () => alive && setAirportsError(true),
+    );
+    // 航空公司名稱：找不到也不影響航線顯示
+    loadAirlines().then(
+      (db) => alive && setAirlines(db),
+      () => undefined,
     );
     return () => {
       alive = false;
@@ -347,6 +354,7 @@ export default function App() {
               flights={flights}
               airports={airports}
               airportsError={airportsError}
+              airlines={airlines}
               segments={segments}
               selected={selectedSegment}
               onSelect={(id) => {

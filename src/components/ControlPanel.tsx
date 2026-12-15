@@ -13,7 +13,8 @@ import {
   RotateCw,
   Tags,
 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { storageStatus } from '../lib/tileCache';
 import { MARKER_COLORS } from '../lib/config';
 import { availableBaseLayers, type BaseLayerId } from '../lib/layerDefs';
 
@@ -73,6 +74,20 @@ function Toggle({ label, checked, onChange, icon }: { label: string; checked: bo
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="peer sr-only" />
       <span className="relative h-5 w-9 rounded-full bg-white/15 transition peer-checked:bg-cyan-400 after:absolute after:top-0.5 after:left-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:after:translate-x-4" />
     </label>
+  );
+}
+
+/** 本機快取狀態：圖磚數量、占用空間、是否為持續保存 */
+function StorageInfo() {
+  const [info, setInfo] = useState<Awaited<ReturnType<typeof storageStatus>> | null>(null);
+  useEffect(() => {
+    void storageStatus().then(setInfo);
+  }, []);
+  if (!info) return null;
+  return (
+    <p className="px-2 text-[10px] text-slate-600">
+      本機快取 {info.tiles.toLocaleString()} 張圖磚・{info.mb} MB・{info.persisted ? '持續保存' : '瀏覽器可能自動清除'}
+    </p>
   );
 }
 
@@ -166,6 +181,7 @@ export function ControlPanel(p: Props) {
               <Globe2 className="h-3 w-3" /> 右鍵拖曳或 Ctrl+左鍵 調整視角
             </p>
             <p className="px-2 pt-1 text-[10px] text-slate-600">版本 {__APP_VERSION__}</p>
+            <StorageInfo />
           </div>
         )}
 

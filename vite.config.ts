@@ -20,6 +20,9 @@ function appVersion() {
 // public/ 裡要一起預先快取的檔案（manifest 由下面的外掛產生，不在這裡）
 const PUBLIC_FILES = [
   'airports.json',
+  'airlines.json',
+  'land-110m.json',
+  'loading-globe.jpg',
   'icons/favicon.png',
   'icons/icon-192.png',
   'icons/icon-512.png',

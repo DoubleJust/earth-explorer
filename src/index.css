@@ -120,3 +120,14 @@ body,
     transform: rotate(360deg);
   }
 }
+
+/* 載入畫面的地球：輕輕上下浮動 */
+@keyframes globe-float {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.015);
+  }
+}

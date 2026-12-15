@@ -9,6 +9,7 @@
  * - 飛機是一張貼圖（Billboard），永遠面向螢幕，機頭對準航線前進方向。
  */
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MlMap } from 'maplibre-gl';
+import { drawPlane, PLANE_SILHOUETTE } from './planeShape';
 import { arcApexMeters, arcHeight, greatCircle, sampleCount, toMercator, toSphere, type LonLat } from './flightGeo';
 
 export interface ArcSpec {
@@ -159,15 +160,21 @@ void main() {
   gl_Position = c;
 }`;
 
+// 貼圖通道：r = 機身亮度、g = 機身不透明度、b = 外圍光暈；光暈用航線顏色，機身帶一點航線色
 const PLANE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_tex;
+uniform vec3 u_color;
 in vec2 v_uv;
 in float v_hidden;
 out vec4 fragColor;
 void main() {
   if (v_hidden > 0.5) discard;
-  fragColor = texture(u_tex, v_uv);
+  vec4 t = texture(u_tex, v_uv);
+  vec3 body = t.r * mix(vec3(1.0), u_color, 0.15);
+  float ga = t.b * 0.9 * (1.0 - t.g);
+  vec3 col = body * t.g + mix(u_color, vec3(1.0), 0.25) * ga;
+  fragColor = vec4(col, t.g + ga);
 }`;
 
 function compile(gl: WebGL2RenderingContext, vs: string, fs: string) {
@@ -191,28 +198,38 @@ function hexToRgb(hex: string): [number, number, number] {
   return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
 }
 
-/** 飛機貼圖：白色機身、外圈帶航線顏色的光暈，機頭朝上 */
-function planeImage(): HTMLCanvasElement {
+/** 飛機貼圖：r＝機身亮度、g＝機身不透明度、b＝光暈（外輪廓模糊），128×128，機頭朝上 */
+function planeImage(): ImageData {
   const S = 128;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const g = c.getContext('2d')!;
-  g.translate(S / 2, S / 2);
-  g.scale(S / 72, S / 72);
-  g.translate(-32, -32);
-  const plane = new Path2D(
-    // 機身
-    'M32 3c2.6 0 4 3 4 7v13l23 13v5l-23-6v13l7 5v4l-11-3-11 3v-4l7-5V35L5 41v-5l23-13V10c0-4 1.4-7 4-7z',
-  );
-  g.shadowColor = 'rgba(255,214,140,0.95)';
-  g.shadowBlur = 10;
-  g.fillStyle = '#ffffff';
-  g.fill(plane);
-  g.shadowBlur = 0;
-  g.lineWidth = 1.6;
-  g.strokeStyle = 'rgba(15,23,42,0.55)';
-  g.stroke(plane);
-  return c;
+  const draw = (fn: (g: CanvasRenderingContext2D) => void) => {
+    const c = document.createElement('canvas');
+    c.width = c.height = S;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    g.translate(S * 0.14, S * 0.14);
+    g.scale((S * 0.72) / 100, (S * 0.72) / 100);
+    fn(g);
+    return g.getImageData(0, 0, S, S).data;
+  };
+  const body = draw((g) => drawPlane(g));
+  // 光暈：只畫影子（形狀本身移到畫面外），各瀏覽器都支援
+  const glow = draw((g) => {
+    g.shadowColor = '#fff';
+    g.shadowBlur = 14;
+    g.shadowOffsetX = 1000; // 影子的位移以像素計，不受 scale 影響
+    g.translate(-1000 / ((S * 0.72) / 100), 0);
+    g.fillStyle = '#fff';
+    g.fill(new Path2D(PLANE_SILHOUETTE));
+  });
+  const out = new ImageData(S, S);
+  for (let i = 0; i < out.data.length; i += 4) {
+    const a = body[i + 3] / 255;
+    const lum = a ? (body[i] * 0.3 + body[i + 1] * 0.59 + body[i + 2] * 0.11) / a / 255 : 0;
+    out.data[i] = Math.min(255, Math.round(lum * 255));
+    out.data[i + 1] = body[i + 3];
+    out.data[i + 2] = glow[i + 3];
+    out.data[i + 3] = 255;
+  }
+  return out;
 }
 
 type Mat = ArrayLike<number>;
@@ -338,9 +355,8 @@ export class FlightArcLayer implements CustomLayerInterface {
 
     this.planeTex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.planeTex);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, planeImage());
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, planeImage());
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -448,7 +464,8 @@ export class FlightArcLayer implements CustomLayerInterface {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.planeTex!);
       gl.uniform1i(gl.getUniformLocation(this.planeProg, 'u_tex'), 0);
-      gl.uniform1f(gl.getUniformLocation(this.planeProg, 'u_size'), 17 * dpr);
+      gl.uniform1f(gl.getUniformLocation(this.planeProg, 'u_size'), 20 * dpr);
+      gl.uniform3fv(gl.getUniformLocation(this.planeProg, 'u_color'), hexToRgb(arc.spec.color));
       gl.uniform3fv(gl.getUniformLocation(this.planeProg, 'u_sphere'), lerp(arc.sphere));
       gl.uniform3fv(gl.getUniformLocation(this.planeProg, 'u_sphere_next'), arc.sphere[i + 1]);
       gl.uniform3fv(gl.getUniformLocation(this.planeProg, 'u_merc'), lerp(arc.merc));

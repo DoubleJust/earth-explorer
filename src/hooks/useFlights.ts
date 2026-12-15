@@ -10,7 +10,10 @@ export interface FlightLeg {
   to: string;
   flight?: string;
   date?: string;
+  /** 起飛時間（當地 HH:mm） */
   time?: string;
+  /** 飛行時間（分鐘），使用者自己填 */
+  duration?: number;
   hidden?: boolean;
 }
 
@@ -32,7 +35,7 @@ export interface QuickRoute {
   hidden?: boolean;
 }
 
-interface Stored {
+export interface Stored {
   routes: QuickRoute[];
   trips: Trip[];
 }
@@ -102,7 +105,18 @@ export function useFlights() {
     [],
   );
 
-  return { routes: data.routes, trips: data.trips, addRoute, removeRoute, toggleRoute, clearRoutes, saveTrip, removeTrip, toggleTrip, toggleLeg };
+  /** 備份檔還原：同一個 id 以備份檔為準，其他保留（合併，不會刪掉現有資料） */
+  const importData = useCallback((incoming: Stored) => {
+    setData((d) => {
+      const routes = new Map(d.routes.map((r) => [r.id, r]));
+      const trips = new Map(d.trips.map((t) => [t.id, t]));
+      for (const r of incoming.routes ?? []) if (typeof r?.id === 'string') routes.set(r.id, r);
+      for (const t of incoming.trips ?? []) if (typeof t?.id === 'string' && Array.isArray(t.legs)) trips.set(t.id, t);
+      return { routes: [...routes.values()], trips: [...trips.values()] };
+    });
+  }, []);
+
+  return { data, importData, routes: data.routes, trips: data.trips, addRoute, removeRoute, toggleRoute, clearRoutes, saveTrip, removeTrip, toggleTrip, toggleLeg };
 }
 
 export type FlightsApi = ReturnType<typeof useFlights>;

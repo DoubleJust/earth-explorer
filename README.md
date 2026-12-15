@@ -120,3 +120,19 @@ npm run dev
 - `src/lib/flightSegments.ts`、`src/hooks/useFlights.ts`：航線／旅行資料與 LocalStorage
 - `src/components/FlightPanel.tsx`：面板（搜尋、My Travel Routes、旅行編輯、航線資訊、播放控制）
 - `scripts/build-airports.py`：從 OurAirports 產生 `public/airports.json`
+
+### 個人飛行紀錄（2026-12 更新）
+
+- **飛行時間**：每段可填「飛行時間（時／分）」；沒填的段在統計時用距離估計（800 km/h ＋ 30 分鐘），護照上會標「≈」。
+- **航空公司**：輸入航班編號（BR198、JX 800、EVA198 都可以）自動帶出航空公司名稱與 logo，顯示在 My Travel Routes 與航線資訊。
+  - 名稱：`public/airlines.json`，由 `scripts/build-airlines.py` 從 OpenFlights（ODbL）產生，並手動更新現役航空公司（例如 JX 星宇、IT 台灣虎航）。
+  - Logo：`https://pics.avs.io/200/70/<IATA兩碼>.png`（只送出航空公司代碼）。
+- **備份／還原**：「備份」把所有航線與旅行存成一個 JSON 檔（iPhone 會存到「檔案」App，可放 iCloud Drive）；「還原」讀回備份檔，同一筆以備份為準、其他保留。換手機或瀏覽器資料被清除時用它搬資料。
+- **飛行護照（英文）**：「飛行護照」按鈕產生 1125×2000 的 PNG：世界地圖與航線、去過國家的國旗、FLIGHTS／FLIGHT DISTANCE／FLIGHT TIME／AIRPORTS／AIRLINES、護照機讀碼風格的兩行字。可選要算哪些旅行、英文名字、頭像照片（照片不儲存）。圖片在裝置上產生，不上傳；地圖輪廓為 Natural Earth 1:110m（公共領域，`public/land-110m.json`，`scripts/build-land.py`），國旗圖片來自 flagcdn.com。
+- **飛機圖案**：俯視客機（後掠翼、雙發動機、駕駛艙窗），金屬漸層機身＋航線顏色的光暈（`src/lib/planeShape.ts`）。
+
+## 星空背景與載入畫面
+
+- **星空＋銀河**（`src/lib/starfield.ts`）：最底層的自訂 WebGL 圖層，逐像素反推視線方向，星空固定在地球座標系，轉動地球時星空跟著轉。星星由雜湊在方向空間產生；銀河是開頁時用雜訊算的貼圖，依標準赤道→銀河座標旋轉貼上。疊加方式是加光，不影響地球邊緣的大氣光暈；放大到平面地圖時不畫。
+- **載入畫面**：金屬地球圖（`public/loading-globe.jpg`），邊緣用放射狀遮罩淡進背景。
+- **本機快取狀態**：圖層選單底部顯示快取的圖磚數、占用空間，以及瀏覽器是否同意「持續保存」（開頁時會請求，空間不足時才不會被自動清掉）。

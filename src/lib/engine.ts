@@ -25,6 +25,7 @@ import {
 } from './nightLights';
 import { buildNightStreets, lightsOpacity, streetOpacity, type NightStreetLayer } from './nightStreets';
 import { FlightManager } from './flightManager';
+import { StarfieldLayer } from './starfield';
 
 // MapLibre 的解析工作在 Web Worker 執行；交給 Vite 打包成獨立檔案
 setWorkerUrl(workerUrl);
@@ -131,6 +132,8 @@ export class EarthEngine {
   readonly map: MlMap;
   /** 飛行路線（3D 弧線、機場、播放器） */
   readonly flights: FlightManager;
+  /** 星空＋銀河背景 */
+  private stars = new StarfieldLayer();
   private events: EngineEvents;
   private baseId: BaseLayerId = 'street';
   private labels = true;
@@ -183,7 +186,10 @@ export class EarthEngine {
     const map = this.map;
     this.flights = new FlightManager(map);
     // 換樣式後把 3D 弧線圖層加回去
-    map.on('styledata', () => this.flights.ensureLayer());
+    map.on('styledata', () => {
+      this.flights.ensureLayer();
+      this.ensureStars();
+    });
     if (import.meta.env.DEV) (window as unknown as { __earth: EarthEngine }).__earth = this;
     map.getCanvas().addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -249,6 +255,17 @@ export class EarthEngine {
     };
     this.pickMarker = new MlMarker({ element: dot('#22d3ee'), anchor: 'center' });
     this.meMarker = new MlMarker({ element: dot('#3b82f6', '你的位置'), anchor: 'top', offset: [0, -7] });
+  }
+
+  /** 星空圖層放在最底下（地球畫在它上面）；換樣式後要重新加 */
+  private ensureStars() {
+    try {
+      if (this.map.getLayer(this.stars.id)) return;
+      const first = this.map.getLayersOrder()[0];
+      if (first) this.map.addLayer(this.stars, first);
+    } catch {
+      /* 樣式切換中，下一次 styledata 再加 */
+    }
   }
 
   setEvents(events: EngineEvents) {
@@ -532,7 +549,8 @@ export class EarthEngine {
             'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.8, 5, 0.8, 7, 0],
           }
         : {
-            'sky-color': '#0b1630',
+            // 太空接近全黑，星空與銀河才看得出來
+            'sky-color': '#02040b',
             'horizon-color': '#9cc8ff',
             'fog-color': '#ffffff',
             'sky-horizon-blend': 0.5,

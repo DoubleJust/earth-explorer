@@ -1,6 +1,9 @@
 import {
   ArrowLeft,
   ArrowLeftRight,
+  BookOpen,
+  Download,
+  Upload,
   ChevronDown,
   ChevronUp,
   Crosshair,
@@ -15,10 +18,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { ROUTE_COLORS, legSegId, newId, routeSegId, type FlightLeg, type FlightsApi, type Trip } from '../hooks/useFlights';
 import { countryName, parseItinerary, searchAirports, shortCity, type Airport } from '../lib/airports';
+import { airlineFromFlight, airlineLogoUrl, type Airline, type AirlineDb } from '../lib/airlines';
 import type { EarthEngine } from '../lib/engine';
+import { estimateMinutes, fmtDuration } from '../lib/flightStats';
+import { PassportDialog } from './PassportDialog';
 import { distanceKm, fmtKm, fmtMi } from '../lib/flightGeo';
 import type { PlayState } from '../lib/flightManager';
 import type { SegmentInfo } from '../lib/flightSegments';
@@ -28,6 +34,7 @@ interface Props {
   flights: FlightsApi;
   airports: Map<string, Airport> | null;
   airportsError: boolean;
+  airlines: AirlineDb | null;
   /** 地圖上顯示中的航線（依播放順序） */
   segments: SegmentInfo[];
   selected: SegmentInfo | null;
@@ -38,6 +45,30 @@ interface Props {
 }
 
 const iconBtn = 'grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white';
+
+/** 航空公司 logo（白底小牌子）；圖片載入失敗就顯示兩碼代碼 */
+export function AirlineChip({ airline, large }: { airline: Airline; large?: boolean }) {
+  const [bad, setBad] = useState(false);
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center justify-center rounded bg-white ${large ? 'h-7 px-1.5' : 'h-[18px] px-1'}`}
+      title={airline.name}
+    >
+      {bad ? (
+        <span className={`font-bold text-slate-800 ${large ? 'text-xs' : 'text-[9px]'}`}>{airline.iata}</span>
+      ) : (
+        <img
+          src={airlineLogoUrl(airline.iata)}
+          alt={airline.name}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setBad(true)}
+          className={`w-auto object-contain ${large ? 'h-6 max-w-[96px]' : 'h-3.5 max-w-[52px]'}`}
+        />
+      )}
+    </span>
+  );
+}
 
 // ───────────────────────── 機場輸入框（自動完成） ─────────────────────────
 
@@ -146,8 +177,21 @@ function AirportBlock({ a, align }: { a: Airport; align: 'left' | 'right' }) {
   );
 }
 
-function SegmentDetail({ seg, onBack, onPlay, onFly }: { seg: SegmentInfo; onBack: () => void; onPlay: () => void; onFly: () => void }) {
+function SegmentDetail({
+  seg,
+  airlines,
+  onBack,
+  onPlay,
+  onFly,
+}: {
+  seg: SegmentInfo;
+  airlines: AirlineDb | null;
+  onBack: () => void;
+  onPlay: () => void;
+  onFly: () => void;
+}) {
   const leg = seg.leg;
+  const airline = airlineFromFlight(airlines, leg?.flight);
   const routeName = `${seg.from.iata} – ${seg.to.iata}`;
   return (
     <div className="px-3 pb-3">
@@ -185,10 +229,27 @@ function SegmentDetail({ seg, onBack, onPlay, onFly }: { seg: SegmentInfo; onBac
             <dd className="font-mono text-slate-100">{leg.flight}</dd>
           </>
         )}
+        {airline && (
+          <>
+            <dt className="self-center text-slate-400">航空公司</dt>
+            <dd className="flex items-center gap-2 text-slate-100">
+              <AirlineChip airline={airline} large />
+              <span className="min-w-0 truncate">{airline.name}</span>
+            </dd>
+          </>
+        )}
         {(leg?.date || leg?.time) && (
           <>
-            <dt className="text-slate-400">日期時間</dt>
+            <dt className="text-slate-400">起飛</dt>
             <dd className="font-mono text-slate-100">{[leg.date, leg.time].filter(Boolean).join(' ')}</dd>
+          </>
+        )}
+        {seg.kind === 'trip' && (
+          <>
+            <dt className="text-slate-400">飛行時間</dt>
+            <dd className="font-mono text-slate-100">
+              {leg?.duration ? fmtDuration(leg.duration) : <span className="text-slate-400">約 {fmtDuration(estimateMinutes(seg.km))}（估計）</span>}
+            </dd>
           </>
         )}
       </dl>
@@ -210,14 +271,80 @@ function SegmentDetail({ seg, onBack, onPlay, onFly }: { seg: SegmentInfo; onBac
 
 // ───────────────────────── 旅行編輯 ─────────────────────────
 
+/** 一段航線的飛行時間（時／分）＋依航班編號自動帶出的航空公司 */
+function LegExtras({
+  leg,
+  airports,
+  airlines,
+  onDuration,
+  field,
+}: {
+  leg: FlightLeg;
+  airports: Map<string, Airport> | null;
+  airlines: AirlineDb | null;
+  onDuration: (min: number | undefined) => void;
+  field: string;
+}) {
+  const airline = airlineFromFlight(airlines, leg.flight);
+  const h = leg.duration != null ? Math.floor(leg.duration / 60) : undefined;
+  const m = leg.duration != null ? leg.duration % 60 : undefined;
+  const set = (nh: number | undefined, nm: number | undefined) =>
+    onDuration(nh === undefined && nm === undefined ? undefined : Math.max(0, (nh ?? 0) * 60 + Math.min(59, nm ?? 0)));
+  const num = (v: string) => (v === '' ? undefined : Math.max(0, Math.floor(Number(v)) || 0));
+  const a = airports?.get(leg.from);
+  const b = airports?.get(leg.to);
+  const est = a && b ? estimateMinutes(distanceKm(a, b)) : null;
+  return (
+    <div className="mt-1.5 flex items-center gap-1.5">
+      <span className="shrink-0 text-[11px] text-slate-400">飛行時間</span>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={0}
+        max={30}
+        value={h ?? ''}
+        onChange={(e) => set(num(e.target.value), m)}
+        placeholder={est ? String(Math.floor(est / 60)) : '時'}
+        className={`${field} w-11 text-center`}
+        aria-label="飛行時間（小時）"
+      />
+      <span className="text-[11px] text-slate-500">時</span>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={0}
+        max={59}
+        value={m ?? ''}
+        onChange={(e) => set(h, num(e.target.value))}
+        placeholder={est ? String(est % 60) : '分'}
+        className={`${field} w-11 text-center`}
+        aria-label="飛行時間（分鐘）"
+      />
+      <span className="text-[11px] text-slate-500">分</span>
+      <span className="ml-auto flex min-w-0 items-center gap-1.5">
+        {airline ? (
+          <>
+            <AirlineChip airline={airline} />
+            <span className="truncate text-[11px] text-slate-300">{airline.name}</span>
+          </>
+        ) : leg.flight ? (
+          <span className="truncate text-[11px] text-slate-500">查無航空公司</span>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
 function TripEditor({
   airports,
+  airlines,
   initial,
   usedColors,
   onSave,
   onCancel,
 }: {
   airports: Map<string, Airport> | null;
+  airlines: AirlineDb | null;
   initial: Trip | null;
   /** 其他航線已經用掉的顏色：新旅行預設挑沒用過的 */
   usedColors: string[];
@@ -321,10 +448,18 @@ function TripEditor({
               <AirportInput airports={airports} value={l.to} onChange={(c) => patch(l.id, { to: c })} placeholder="抵達" label={`第 ${i + 1} 段抵達機場`} compact />
             </div>
             <div className="mt-1.5 grid grid-cols-[1fr_1.2fr_0.9fr] gap-1.5">
-              <input value={l.flight ?? ''} onChange={(e) => patch(l.id, { flight: e.target.value })} placeholder="航班 BR198" className={`${field} font-mono`} aria-label="航班編號" />
+              <input
+                value={l.flight ?? ''}
+                onChange={(e) => patch(l.id, { flight: e.target.value.toUpperCase() })}
+                placeholder="航班 BR198"
+                className={`${field} font-mono`}
+                aria-label="航班編號"
+                autoCapitalize="characters"
+              />
               <input type="date" value={l.date ?? ''} onChange={(e) => patch(l.id, { date: e.target.value })} className={field} aria-label="日期" />
-              <input type="time" value={l.time ?? ''} onChange={(e) => patch(l.id, { time: e.target.value })} className={field} aria-label="時間" />
+              <input type="time" value={l.time ?? ''} onChange={(e) => patch(l.id, { time: e.target.value })} className={field} aria-label="起飛時間" title="起飛時間" />
             </div>
+            <LegExtras leg={l} airports={airports} airlines={airlines} onDuration={(duration) => patch(l.id, { duration })} field={field} />
           </div>
         ))}
         <button
@@ -380,6 +515,27 @@ function Row({
   );
 }
 
+/** 旅行用到的航空公司 logo（最多 5 個） */
+function TripAirlines({ trip, airlines }: { trip: Trip; airlines: AirlineDb | null }) {
+  const list = useMemo(() => {
+    const m = new Map<string, Airline>();
+    for (const l of trip.legs) {
+      const a = airlineFromFlight(airlines, l.flight);
+      if (a) m.set(a.iata, a);
+    }
+    return [...m.values()];
+  }, [trip, airlines]);
+  if (!list.length) return null;
+  return (
+    <div className="mt-1 flex flex-wrap gap-1">
+      {list.slice(0, 5).map((a) => (
+        <AirlineChip key={a.iata} airline={a} />
+      ))}
+      {list.length > 5 && <span className="text-[10px] text-slate-500">+{list.length - 5}</span>}
+    </div>
+  );
+}
+
 export function FlightPanel(p: Props) {
   const { flights, airports } = p;
   const [tab, setTab] = useState<'search' | 'trips'>(() => (flights.trips.length && !flights.routes.length ? 'trips' : 'search'));
@@ -388,7 +544,46 @@ export function FlightPanel(p: Props) {
   const [editing, setEditing] = useState<Trip | 'new' | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [lastQueue, setLastQueue] = useState<string[]>([]);
+  const [passport, setPassport] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  /** 備份：所有航線與旅行存成一個 JSON 檔（下載到這台裝置，iPhone 會存到「檔案」App） */
+  const backup = () => {
+    const payload = { app: 'earth-explorer', kind: 'flights-backup', version: 1, exportedAt: new Date().toISOString(), ...flights.data };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const d = new Date();
+    a.href = url;
+    a.download = `earth-explorer-flights-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
+
+  /** 還原：讀備份檔，同一筆以備份檔為準，其他保留 */
+  const restore = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const d = JSON.parse(await file.text()) as Partial<typeof flights.data> & { kind?: string };
+      const routes = Array.isArray(d.routes) ? d.routes : [];
+      const trips = Array.isArray(d.trips) ? d.trips : [];
+      if (!routes.length && !trips.length) {
+        alert('這個檔案裡沒有航線或旅行資料');
+        return;
+      }
+      if (confirm(`從備份還原 ${trips.length} 趟旅行、${routes.length} 條自訂航線？\n同一筆資料會以備份檔為準，其他現有資料保留。`)) {
+        flights.importData({ routes, trips });
+        setTab('trips');
+      }
+    } catch {
+      alert('無法讀取這個檔案，請選擇 Earth Explorer 匯出的備份檔（.json）');
+    }
+  };
 
   // 把面板大小告訴地圖：攝影機取景時避開面板
   useEffect(() => {
@@ -444,6 +639,7 @@ export function FlightPanel(p: Props) {
     body = (
       <TripEditor
         airports={airports}
+        airlines={p.airlines}
         initial={editing === 'new' ? null : editing}
         usedColors={[...flights.routes.map((r) => r.color), ...flights.trips.map((t) => t.color)]}
         onCancel={() => setEditing(null)}
@@ -460,6 +656,7 @@ export function FlightPanel(p: Props) {
     const sel = p.selected;
     body = (
       <SegmentDetail
+        airlines={p.airlines}
         seg={sel}
         onBack={() => p.onSelect(null)}
         onPlay={() => playIds([sel.id])}
@@ -562,6 +759,26 @@ export function FlightPanel(p: Props) {
             >
               <Plus className="h-4 w-4" /> 新增旅行
             </button>
+            <div className="mt-2 grid grid-cols-3 gap-1.5 text-[11px]">
+              <button
+                onClick={() => setPassport(true)}
+                disabled={!flights.trips.length}
+                className="flex items-center justify-center gap-1 rounded-lg bg-indigo-400/20 py-1.5 text-indigo-100 hover:bg-indigo-400/30 disabled:opacity-40"
+              >
+                <BookOpen className="h-3.5 w-3.5" /> 飛行護照
+              </button>
+              <button
+                onClick={backup}
+                disabled={!flights.trips.length && !flights.routes.length}
+                className="flex items-center justify-center gap-1 rounded-lg bg-white/10 py-1.5 hover:bg-white/20 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" /> 備份
+              </button>
+              <button onClick={() => fileRef.current?.click()} className="flex items-center justify-center gap-1 rounded-lg bg-white/10 py-1.5 hover:bg-white/20">
+                <Upload className="h-3.5 w-3.5" /> 還原
+              </button>
+              <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" onChange={restore} />
+            </div>
             {!flights.trips.length && (
               <p className="mt-2 px-1 text-xs text-slate-500">記錄去過的旅行，例如 TPE → MNL → BNE → TPE，每一段都會畫在地球上。資料只存在這台裝置的瀏覽器裡。</p>
             )}
@@ -581,6 +798,7 @@ export function FlightPanel(p: Props) {
                         <div className="text-[11px] text-slate-500">
                           {t.legs.length} 段 · {fmtKm(total)}
                         </div>
+                        <TripAirlines trip={t} airlines={p.airlines} />
                       </div>
                       <button
                         className={iconBtn}
@@ -612,14 +830,20 @@ export function FlightPanel(p: Props) {
                       <div className="mt-1 border-t border-white/5 pt-1">
                         {t.legs.map((l, i) => {
                           const d = km(l.from, l.to);
-                          const extra = [l.flight, l.date, l.time].filter(Boolean).join(' · ');
+                          const al = airlineFromFlight(p.airlines, l.flight);
+                          const extra = [l.flight, l.date, l.duration ? fmtDuration(l.duration) : ''].filter(Boolean).join(' · ');
                           return (
                             <Row
                               key={l.id}
                               color={t.color}
                               hidden={l.hidden}
                               title={`${i + 1}. ${l.from} → ${l.to}`}
-                              sub={[d ? fmtKm(d) : '', extra].filter(Boolean).join(' · ')}
+                              sub={
+                                <span className="flex items-center gap-1.5">
+                                  {al && <AirlineChip airline={al} />}
+                                  <span className="truncate">{[d ? fmtKm(d) : '', extra].filter(Boolean).join(' · ')}</span>
+                                </span>
+                              }
                               onClick={() => {
                                 if (l.hidden) flights.toggleLeg(t.id, l.id);
                                 p.onSelect(legSegId(t, l));
@@ -712,11 +936,14 @@ export function FlightPanel(p: Props) {
       </div>
 
       {!collapsed && (
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
           {p.airportsError && (
             <p className="mx-3 mb-2 rounded-lg bg-red-500/15 px-2 py-1 text-xs text-red-200">機場資料載入失敗，請檢查網路後重新打開此面板。</p>
           )}
           {body}
+          {passport && (
+            <PassportDialog trips={flights.trips} airports={airports} airlines={p.airlines} onClose={() => setPassport(false)} />
+          )}
           <p className="px-3 pb-2 text-[10px] text-slate-600">
             機場資料：
             <a href="https://ourairports.com/data/" target="_blank" rel="noopener" className="underline">
