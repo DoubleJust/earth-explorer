@@ -84,8 +84,9 @@ export function PassportDialog({
   const save = async () => {
     if (!preview) return;
     const file = new File([preview.blob], 'flight-passport.png', { type: 'image/png' });
-    // iPhone：用分享選單，可以直接「儲存影像」到照片
-    if (navigator.canShare?.({ files: [file] })) {
+    // 手機（觸控）：用分享選單，可以直接「儲存影像」到照片；電腦直接下載（Windows 的分享視窗不方便存檔）
+    const touch = window.matchMedia?.('(pointer: coarse)').matches;
+    if (touch && navigator.canShare?.({ files: [file] })) {
       try {
         await navigator.share({ files: [file], title: 'My Flight Passport' });
         return;

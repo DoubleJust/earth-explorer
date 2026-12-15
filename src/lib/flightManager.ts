@@ -53,8 +53,27 @@ export class FlightManager {
   private pausedAt = 0;
   private status: PlayStatus = 'idle';
   private frame = 0;
+  /** 鏡頭跟著飛機：畫線時把地圖中心平滑地移到飛機正下方，並稍微拉近 */
+  private follow = true;
+  private followPaused = false;
+  private followZoom: number | null = null;
+  private lastStep = 0;
+  private paths = new Map<string, { lon: number; lat: number }[]>();
 
-  constructor(private map: MlMap) {}
+  constructor(private map: MlMap) {
+    // 使用者自己拖曳／縮放時，這一段就不再搶鏡頭
+    const stopFollow = (e: { originalEvent?: Event }) => {
+      if (e.originalEvent && this.status === 'playing') this.followPaused = true;
+    };
+    map.on('dragstart', stopFollow);
+    map.on('zoomstart', stopFollow);
+    map.on('rotatestart', stopFollow);
+    map.on('pitchstart', stopFollow);
+  }
+
+  setFollow(on: boolean) {
+    this.follow = on;
+  }
 
   setStateListener(fn: (s: PlayState) => void) {
     this.onState = fn;
@@ -219,7 +238,7 @@ export class FlightManager {
   }
 
   /** 攝影機平滑移到能看到整段航線（含弧線高度）的位置，並稍微傾斜呈現立體感 */
-  flyToSegment(id: string, duration = CAMERA_MS) {
+  flyToSegment(id: string, duration = CAMERA_MS, startAtOrigin = false) {
     const s = this.segments.find((x) => x.id === id);
     if (!s) return;
     const pts = greatCircle(s.from, s.to, 24);
@@ -229,7 +248,30 @@ export class FlightManager {
     if (!cam) return;
     // 弧線離地最高 1,600 km：越長的航線多拉遠一點
     const zoom = Math.max(0.6, (cam.zoom ?? 2) - (s.km > 3000 ? 0.45 : 0.25));
-    this.map.flyTo({ center: cam.center, zoom, pitch: s.km > 6000 ? 20 : 35, bearing: 0, duration, essential: true });
+    const pitch = s.km > 6000 ? 20 : 35;
+    if (startAtOrigin) {
+      // 鏡頭跟隨模式：先停在出發機場、拉近一點，畫線時再跟著飛機走
+      const z = zoom + (s.km > 1500 ? 0.7 : 0.3);
+      this.followZoom = z;
+      this.map.flyTo({ center: [s.from.lon, s.from.lat], zoom: z, pitch, bearing: 0, duration, essential: true });
+      return;
+    }
+    this.map.flyTo({ center: cam.center, zoom, pitch, bearing: 0, duration, essential: true });
+  }
+
+  /** 攝影機取景到多段航線全部看得到 */
+  private fitAll(ids: string[]) {
+    let b: LngLatBounds | null = null;
+    for (const id of ids) {
+      const s = this.segments.find((x) => x.id === id);
+      if (!s) continue;
+      for (const p of greatCircle(s.from, s.to, 16)) {
+        if (!b) b = new LngLatBounds([p.lon, p.lat], [p.lon, p.lat]);
+        else b.extend([p.lon, p.lat]);
+      }
+    }
+    const cam = b && this.map.cameraForBounds(b, { padding: this.padding(), maxZoom: 6 });
+    if (cam) this.map.flyTo({ center: cam.center, zoom: Math.max(0.6, (cam.zoom ?? 2) - 0.4), pitch: 20, bearing: 0, duration: 2000, essential: true });
   }
 
   // ───────────────────────── 播放器 ─────────────────────────
@@ -286,10 +328,12 @@ export class FlightManager {
 
   private startSegment(now: number) {
     const id = this.queue[this.idx];
+    this.followPaused = false;
+    this.followZoom = null;
     this.phase = 'camera';
     this.phaseStart = now;
     this.arcs.setPlane(null);
-    if (id) this.flyToSegment(id);
+    if (id) this.flyToSegment(id, CAMERA_MS, this.follow);
     this.emit();
   }
 
@@ -315,12 +359,14 @@ export class FlightManager {
       if (dt >= CAMERA_MS) {
         this.phase = 'draw';
         this.phaseStart = now;
+        this.lastStep = now;
       }
     } else if (this.phase === 'draw') {
       const t = Math.min(1, dt / drawMs(seg.km));
       const e = ease(t);
       this.arcs.setProgress(id, e);
       this.arcs.setPlane({ id, t: e });
+      this.followPlane(seg, e, now);
       if (t >= 1) {
         this.phase = 'hold';
         this.phaseStart = now;
@@ -330,10 +376,40 @@ export class FlightManager {
     }
   }
 
+  /** 地圖中心往飛機正下方的位置靠近（每秒約 3 倍距離的指數平滑，不會一格一格跳） */
+  private followPlane(seg: FlightSegment, t: number, now: number) {
+    const dt = Math.min(0.1, (now - (this.lastStep || now)) / 1000);
+    this.lastStep = now;
+    if (!this.follow || this.followPaused || dt <= 0) return;
+    let path = this.paths.get(seg.id);
+    if (!path) {
+      path = greatCircle(seg.from, seg.to, 128);
+      this.paths.set(seg.id, path);
+    }
+    const f = t * (path.length - 1);
+    const i = Math.min(Math.floor(f), path.length - 2);
+    const k = f - i;
+    const lat = path[i].lat + (path[i + 1].lat - path[i].lat) * k;
+    const lon = path[i].lon + (path[i + 1].lon - path[i].lon) * k;
+    const c = this.map.getCenter();
+    let dLon = lon - c.lng;
+    dLon = ((((dLon + 180) % 360) + 360) % 360) - 180;
+    const a = 1 - Math.exp(-dt * 3);
+    // 長程航線拉近一點，讓飛機比較明顯（仍看得到前後一段航線）
+    if (this.followZoom === null) this.followZoom = this.map.getZoom() + (seg.km > 1500 ? 0.7 : 0.3);
+    const z = this.map.getZoom();
+    this.map.jumpTo({
+      center: [c.lng + dLon * a, c.lat + (lat - c.lat) * a],
+      zoom: z + (this.followZoom - z) * a,
+    });
+  }
+
   private next(now: number) {
     if (this.idx >= this.queue.length - 1) {
       this.arcs.setPlane(null);
       this.status = 'done';
+      // 鏡頭跟隨時最後停在某個機場附近：播完拉遠，看到這次播放的全部航線
+      if (this.follow && this.queue.length > 1) this.fitAll(this.queue);
       this.emit();
       return;
     }

@@ -253,10 +253,11 @@ export async function renderPassport(input: PassportInput): Promise<HTMLCanvasEl
   // 世界地圖（等距圓柱投影，經度中心取航線的平均經度）
   const mx = x0 + 90;
   const mw = cw - 120;
-  const latTop = 82;
+  // 北邊留到 88°：格陵蘭、北極群島（最北約 83°）完整顯示並留點空間；南極洲不畫
+  const latTop = 88;
   const latBot = -58;
   const mh = (mw * (latTop - latBot)) / 360;
-  const my = y0 + 120;
+  const my = y0 + 105;
   const lons = legs.flatMap((l) => [l.a.lon, l.b.lon]);
   const lon0 = lons.length
     ? (Math.atan2(

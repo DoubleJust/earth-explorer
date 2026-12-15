@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Crosshair,
+  Video,
   Eye,
   EyeOff,
   Pause,
@@ -545,6 +546,16 @@ export function FlightPanel(p: Props) {
   const [collapsed, setCollapsed] = useState(false);
   const [lastQueue, setLastQueue] = useState<string[]>([]);
   const [passport, setPassport] = useState(false);
+  // 播放時鏡頭跟著飛機（預設開；記在這台裝置）
+  const [follow, setFollow] = useState(() => localStorage.getItem('earth-explorer.follow-plane') !== '0');
+  useEffect(() => {
+    p.engine.flights.setFollow(follow);
+    try {
+      localStorage.setItem('earth-explorer.follow-plane', follow ? '1' : '0');
+    } catch {
+      /* 略過 */
+    }
+  }, [follow, p.engine]);
   const ref = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -928,6 +939,15 @@ export function FlightPanel(p: Props) {
             </>
           )}
         </div>
+        <button
+          onClick={() => setFollow(!follow)}
+          className={`${iconBtn} ${follow ? 'bg-cyan-400/20 text-cyan-200' : ''}`}
+          aria-pressed={follow}
+          aria-label="鏡頭跟著飛機"
+          title={follow ? '鏡頭跟著飛機（開）' : '鏡頭跟著飛機（關）'}
+        >
+          <Video className="h-4 w-4" />
+        </button>
         {status !== 'idle' && (
           <button onClick={() => p.engine.flights.stop()} className="rounded-lg bg-white/10 px-2 py-1 text-[11px] hover:bg-white/20">
             停止

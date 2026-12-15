@@ -3,8 +3,8 @@
  *
  * - 每個像素依攝影機反推「看出去的方向」，所以星空固定在地球的座標系裡：轉動地球時星空跟著轉。
  * - 星星：在方向空間切格子，每格用雜湊決定有沒有星星、位置、亮度、顏色（程式產生，不用下載圖片）。
- * - 銀河：開頁時用雜訊在銀河座標上算一張低解析度貼圖（亮帶、中心較寬較暖、暗塵帶），
- *   再用標準的赤道→銀河座標旋轉矩陣貼到天空上。
+ * - 銀河：第一次繪製時用 GPU 在銀河座標上算一張 4096×1024 的高解析度貼圖（只涵蓋銀河帶 ±34°）：
+ *   亮帶、中心較寬較暖、成團的星雲、細碎的顆粒、暗塵帶；再用標準的赤道→銀河座標旋轉矩陣貼到天空上。
  * - 疊加方式是「加光」，不會蓋掉 MapLibre 的大氣光暈；地球本身畫在它上面。
  */
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MlMap } from 'maplibre-gl';
@@ -24,6 +24,7 @@ uniform vec3 u_cam;
 uniform sampler2D u_mw;
 uniform float u_px;
 uniform float u_opacity;
+const float BMAX = 0.6;
 in vec2 v_ndc;
 out vec4 fragColor;
 
@@ -63,9 +64,10 @@ void main() {
     dot(vec3(-0.8676661490, -0.1980763734, 0.4559837762), e));
   float l = atan(g.y, g.x);
   float b = asin(clamp(g.z, -1.0, 1.0));
-  vec3 mw = texture(u_mw, vec2(l / 6.2831853 + 0.5, 0.5 - b / 3.1415927)).rgb;
+  vec3 mw = abs(b) < BMAX ? texture(u_mw, vec2(l / 6.2831853 + 0.5, b / (2.0 * BMAX) + 0.5)).rgb : vec3(0.0);
+  mw *= 1.0 - smoothstep(BMAX * 0.85, BMAX, abs(b));
 
-  vec3 col = mw * 0.42;
+  vec3 col = mw * 0.7;
   col += stars(d, 55.0, 0.10, 2.6, 0.6) * 1.3;
   col += stars(d, 120.0, 0.16, 1.8, 0.35);
   col += stars(d, 260.0, 0.10, 1.2, 0.15) * 0.6;
@@ -75,68 +77,57 @@ void main() {
   fragColor = vec4(col, 0.0);
 }`;
 
-/** 3D 值雜訊（平滑插值），用來畫銀河的雲氣 */
-function makeNoise(seed: number) {
-  const hash = (x: number, y: number, z: number) => {
-    let h = (x * 374761393 + y * 668265263 + z * 2147483647 + seed * 144665) | 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
-  };
-  const s = (t: number) => t * t * (3 - 2 * t);
-  const noise = (x: number, y: number, z: number) => {
-    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
-    const xf = s(x - xi), yf = s(y - yi), zf = s(z - zi);
-    const L = (a: number, b: number, t: number) => a + (b - a) * t;
-    const c = (dx: number, dy: number, dz: number) => hash(xi + dx, yi + dy, zi + dz);
-    return L(
-      L(L(c(0, 0, 0), c(1, 0, 0), xf), L(c(0, 1, 0), c(1, 1, 0), xf), yf),
-      L(L(c(0, 0, 1), c(1, 0, 1), xf), L(c(0, 1, 1), c(1, 1, 1), xf), yf),
-      zf,
-    );
-  };
-  return (x: number, y: number, z: number, oct = 5) => {
-    let v = 0, a = 0.5, f = 1;
-    for (let i = 0; i < oct; i++, a *= 0.5, f *= 2.03) v += a * noise(x * f, y * f, z * f);
-    return v;
-  };
+/** 銀河貼圖產生器：輸出銀河座標 l（橫向 360°）× b（縱向 ±BMAX）的顏色 */
+const GEN_FS = `#version 300 es
+precision highp float;
+const float BMAX = 0.6;
+in vec2 v_ndc;
+out vec4 o;
+float h(vec3 p) {
+  p = fract(p * 0.3183099 + 0.1);
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
 }
-
-/** 銀河貼圖（銀河座標的等距圓柱投影，寬 = 經度 l、高 = 緯度 b） */
-function milkyWay(w: number, h: number): Uint8Array {
-  const fbm = makeNoise(7);
-  const fbm2 = makeNoise(19);
-  const out = new Uint8Array(w * h * 4);
-  for (let y = 0; y < h; y++) {
-    const b = (0.5 - (y + 0.5) / h) * Math.PI;
-    const cb = Math.cos(b);
-    for (let x = 0; x < w; x++) {
-      const l = ((x + 0.5) / w - 0.5) * 2 * Math.PI;
-      const i = (y * w + x) * 4;
-      // 只在銀河帶附近計算雜訊，省時間
-      if (Math.abs(b) > 0.6) {
-        out[i + 3] = 255;
-        continue;
-      }
-      const px = Math.cos(l) * cb, py = Math.sin(l) * cb, pz = Math.sin(b);
-      const core = Math.exp(-((l / 0.75) ** 2));
-      const width = 0.09 + 0.11 * core;
-      const band = Math.exp(-((b / width) ** 2)) * (0.5 + 0.5 * core);
-      const halo = Math.exp(-((b / (width * 2.6)) ** 2)) * 0.18;
-      const cloud = fbm(px * 4 + 10, py * 4, pz * 4);
-      const dust = Math.exp(-(((b - 0.012) / (0.03 + 0.03 * core)) ** 2)) * Math.max(0, fbm2(px * 7, py * 7, pz * 7) - 0.32) * 2.2;
-      const v = Math.max(0, (band * (0.35 + 0.9 * cloud) + halo * cloud) * (1 - Math.min(0.85, dust)));
-      const warm = core * 0.9;
-      const r = v * (0.62 + 0.38 * warm);
-      const g = v * (0.68 + 0.17 * warm);
-      const bl = v * (1.0 - 0.35 * warm);
-      out[i] = Math.min(255, r * 255);
-      out[i + 1] = Math.min(255, g * 255);
-      out[i + 2] = Math.min(255, bl * 255);
-      out[i + 3] = 255;
-    }
+float noise(vec3 x) {
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(h(i), h(i + vec3(1, 0, 0)), f.x), mix(h(i + vec3(0, 1, 0)), h(i + vec3(1, 1, 0)), f.x), f.y),
+    mix(mix(h(i + vec3(0, 0, 1)), h(i + vec3(1, 0, 1)), f.x), mix(h(i + vec3(0, 1, 1)), h(i + vec3(1, 1, 1)), f.x), f.y),
+    f.z);
+}
+float fbm(vec3 p, int oct) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 9; i++) {
+    if (i >= oct) break;
+    v += a * noise(p);
+    p = p * 2.03 + vec3(1.7, 9.2, 3.1);
+    a *= 0.5;
   }
-  return out;
+  return v;
 }
+void main() {
+  vec2 uv = v_ndc * 0.5 + 0.5;
+  float l = (uv.x - 0.5) * 6.2831853;
+  float b = (uv.y - 0.5) * 2.0 * BMAX;
+  vec3 p = vec3(cos(l) * cos(b), sin(l) * cos(b), sin(b));
+  float core = exp(-pow(l / 0.75, 2.0));
+  float width = 0.075 + 0.12 * core;
+  float band = exp(-pow(b / width, 2.0)) * (0.45 + 0.55 * core);
+  float halo = exp(-pow(b / (width * 2.8), 2.0)) * 0.14;
+  float cloud = fbm(p * 6.0 + 10.0, 8);
+  float clumps = pow(clamp(cloud * 1.4 - 0.28, 0.0, 1.0), 1.9);
+  // 細碎顆粒：大量看不清的遠方恆星
+  float grain = fbm(p * 90.0, 3);
+  float specks = pow(clamp(grain * 1.6 - 0.45, 0.0, 1.0), 2.0);
+  // 暗塵帶：沿著銀河中線、形狀不規則
+  float lane = exp(-pow((b - 0.012 + 0.02 * (fbm(p * 5.0, 3) - 0.5)) / (0.022 + 0.03 * core), 2.0));
+  float dust = lane * smoothstep(0.38, 0.7, fbm(p * 16.0 + 3.0, 7));
+  float v = (band * (0.2 + 1.3 * clumps) * (0.6 + 0.8 * specks) + halo * cloud) * (1.0 - 0.92 * dust);
+  vec3 col = mix(vec3(0.60, 0.69, 1.0), vec3(1.0, 0.84, 0.64), core * 0.85) * v;
+  o = vec4(col, 1.0);
+}`;
 
 const invert = (m: ArrayLike<number>): Float32Array | null => {
   const a = Array.from(m);
@@ -162,15 +153,16 @@ const invert = (m: ArrayLike<number>): Float32Array | null => {
   return Float32Array.from(o, (v) => v / det);
 };
 
-const MW_W = 768;
-const MW_H = 384;
-let mwData: Uint8Array | null = null;
+const MW_W = 4096;
+const MW_H = 1024;
 
 export class StarfieldLayer implements CustomLayerInterface {
   readonly id = 'starfield';
   readonly type = 'custom' as const;
   readonly renderingMode = '2d' as const;
   private prog?: WebGLProgram;
+  private gen?: WebGLProgram;
+  private mwReady = false;
   private vao?: WebGLVertexArrayObject;
   private tex?: WebGLTexture;
   private map?: MlMap;
@@ -184,11 +176,16 @@ export class StarfieldLayer implements CustomLayerInterface {
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'starfield shader');
       return s;
     };
-    const p = gl.createProgram()!;
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, VS));
-    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
-    gl.linkProgram(p);
+    const link = (fs: string) => {
+      const prog = gl.createProgram()!;
+      gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+      gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(prog);
+      return prog;
+    };
+    const p = link(FS);
     this.prog = p;
+    this.gen = link(GEN_FS);
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
     const buf = gl.createBuffer()!;
@@ -199,19 +196,46 @@ export class StarfieldLayer implements CustomLayerInterface {
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
 
-    mwData ??= milkyWay(MW_W, MW_H);
     this.tex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, MW_W, MW_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, mwData);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, MW_W, MW_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
+  /**
+   * 用 GPU 把銀河畫進貼圖（只做一次）。在 render 裡做：MapLibre 在自訂圖層 render 之後會重設自己的 GL 狀態，
+   * 這裡仍把 framebuffer、viewport、裁切測試還原成原本的值。
+   */
+  private generate(gl: WebGL2RenderingContext) {
+    const prevFb = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    const prevVp = gl.getParameter(gl.VIEWPORT) as Int32Array;
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+    const fb = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.tex!, 0);
+    gl.viewport(0, 0, MW_W, MW_H);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.STENCIL_TEST);
+    gl.useProgram(this.gen!);
+    gl.bindVertexArray(this.vao!);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, prevFb);
+    gl.deleteFramebuffer(fb);
+    gl.viewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+    if (scissor) gl.enable(gl.SCISSOR_TEST);
+    gl.bindTexture(gl.TEXTURE_2D, this.tex!);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    this.mwReady = true;
+  }
+
   onRemove(_map: MlMap, gl: WebGL2RenderingContext) {
     if (this.prog) gl.deleteProgram(this.prog);
+    if (this.gen) gl.deleteProgram(this.gen);
     if (this.vao) gl.deleteVertexArray(this.vao);
     if (this.tex) gl.deleteTexture(this.tex);
   }
@@ -221,6 +245,7 @@ export class StarfieldLayer implements CustomLayerInterface {
     // 放大到平面地圖時看不到太空，不畫
     const transition = d.projectionTransition ?? 0;
     if (!this.prog || transition < 0.5) return;
+    if (!this.mwReady) this.generate(gl);
     const inv = invert(d.mainMatrix);
     if (!inv || !inv[11]) return;
     const cam = [inv[8] / inv[11], inv[9] / inv[11], inv[10] / inv[11]];
