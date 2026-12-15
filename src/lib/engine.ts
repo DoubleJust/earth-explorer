@@ -13,7 +13,8 @@ import { HOME_VIEW, IS_MOBILE, URLS } from './config';
 import type { GeoResult } from './geocode';
 import type { BaseLayerId } from './layerDefs';
 import { cachedFetch, dropLegacyCache, registerTileCache, toCached } from './tileCache';
-import { NIGHT_ATTRIBUTION, NIGHT_MAX_ZOOM, nightTileUrl, registerNightLights } from './nightLights';
+import { NIGHT_ATTRIBUTION, NIGHT_MAX_ZOOM, nightnessAt, nightTileUrl, registerNightLights } from './nightLights';
+import { buildNightStreets, lightsOpacity, streetOpacity, type NightStreetLayer } from './nightStreets';
 
 // MapLibre 的解析工作在 Web Worker 執行；交給 Vite 打包成獨立檔案
 setWorkerUrl(workerUrl);
@@ -128,6 +129,9 @@ export class EarthEngine {
   private nightTimer = 0;
   private nightLastApply = 0;
   private nightWaitMove = false;
+  /** 放大後的深色街道圖層，以及目前套用的「畫面中心夜晚程度」 */
+  private nightStreetHandles: NightStreetLayer[] = [];
+  private nightCenterF = -1;
   private styleToken = 0;
   private styleQueued = false;
   private autoRotate = false;
@@ -186,6 +190,7 @@ export class EarthEngine {
     map.on('wheel', stopRotate);
 
     map.on('click', (e) => this.handleClick(e));
+    map.on('moveend', () => this.updateNightStreets());
     // 第二下按下去就代表是「點兩下放大」或「點兩下後拖曳縮放」，取消剛才那一下的查詢
     const cancelPendingClick = () => {
       if (this.pendingClick) {
@@ -283,6 +288,27 @@ export class EarthEngine {
   setSimTime(ms: number) {
     this.simTime = ms;
     this.updateNightTiles();
+    this.updateNightStreets();
+  }
+
+  /** 畫面中心現在是不是夜晚（0 白天、1 夜晚）：決定放大後要不要換成深色街道圖 */
+  private centerNightness() {
+    const c = this.map.getCenter();
+    return nightnessAt(c.lat, c.lng, this.simTime);
+  }
+
+  /** 畫面中心晝夜改變時，調整深色街道圖與 NASA 燈光的透明度（有 0.3 秒過渡） */
+  private updateNightStreets() {
+    if (!this.night || !this.nightStreetHandles.length) return;
+    const f = this.centerNightness();
+    if (Math.abs(f - this.nightCenterF) < 0.02) return;
+    this.nightCenterF = f;
+    const street = streetOpacity(f);
+    for (const h of this.nightStreetHandles) {
+      if (!this.map.getLayer(h.id)) continue;
+      for (const prop of h.props) this.map.setPaintProperty(h.id, prop as Parameters<MlMap["setPaintProperty"]>[1], street);
+    }
+    if (this.map.getLayer('night-lights')) this.map.setPaintProperty('night-lights', 'raster-opacity', lightsOpacity(f));
   }
 
   /** true：不管晝夜，全球都顯示燈光（類似 NASA 的 Earth at Night 合成圖） */
@@ -360,6 +386,7 @@ export class EarthEngine {
   private async buildStyle(): Promise<StyleSpecification> {
     // 夜景模式一律用衛星影像當白天那一側
     const isSat = this.baseId === 'satellite' || this.night;
+    if (!this.night) this.nightStreetHandles = [];
     const styleUrl =
       this.baseId === 'bright' ? URLS.styleBright : URLS.styleLiberty;
     const base = clone(await fetchStyle(styleUrl));
@@ -402,14 +429,18 @@ export class EarthEngine {
           maxzoom: NIGHT_MAX_ZOOM,
           attribution: NIGHT_ATTRIBUTION,
         };
+        const f = this.centerNightness();
+        this.nightCenterF = f;
         const nightLayer: LayerSpecification = {
           id: 'night-lights',
           type: 'raster',
           source: 'night',
-          // 換時間時新舊圖磚直接替換，不做淡入（否則晨昏線會閃）
-          paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' },
+          // 換時間時新舊圖磚直接替換，不做淡入（否則晨昏線會閃）；放大後淡出換成深色街道圖
+          paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear', 'raster-opacity': lightsOpacity(f) },
         };
-        layers = [layers[0], nightLayer, ...layers.slice(1)];
+        const streets = buildNightStreets(base.layers, f, this.labels);
+        this.nightStreetHandles = streets.handles;
+        layers = [layers[0], nightLayer, ...streets.layers, ...layers.slice(1)];
       }
     } else {
       layers = base.layers;

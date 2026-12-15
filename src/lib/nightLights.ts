@@ -52,6 +52,15 @@ function nightness(sinElevation: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** 某地點在某時刻的夜晚程度（0 白天、1 夜晚） */
+export function nightnessAt(lat: number, lon: number, ms: number): number {
+  const sun = subsolarPoint(ms);
+  const sinElev =
+    Math.sin(lat * RAD) * Math.sin(sun.lat * RAD) +
+    Math.cos(lat * RAD) * Math.cos(sun.lat * RAD) * Math.cos((lon - sun.lon) * RAD);
+  return nightness(sinElev);
+}
+
 // ───────────────────────── 圖磚 ─────────────────────────
 
 /** 解碼後的 Black Marble 原圖（RGBA），最近用過的留在記憶體 */
