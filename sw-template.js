@@ -16,7 +16,8 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(APP_CACHE)
-      .then((c) => c.addAll(PRECACHE))
+      // cache: 'reload'：跳過瀏覽器的 HTTP 快取，確保存進來的是這一版的檔案
+      .then((c) => c.addAll(PRECACHE.map((u) => new Request(u, { cache: 'reload' }))))
       .then(() => self.skipWaiting()),
   );
 });
