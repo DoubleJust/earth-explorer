@@ -127,6 +127,7 @@ export class EarthEngine {
   private nightUrl = '';
   private nightTimer = 0;
   private nightLastApply = 0;
+  private nightWaitMove = false;
   private styleToken = 0;
   private styleQueued = false;
   private autoRotate = false;
@@ -299,6 +300,18 @@ export class EarthEngine {
     clearTimeout(this.nightTimer);
     const apply = () => {
       this.nightTimer = 0;
+      // 地圖移動／縮放中不要換：換網址會讓所有燈光圖磚重載、丟掉縮放時當替身的舊圖磚，
+      // 新區域就會短暫露出底下的白天影像（一閃一閃）。等停下來再換。
+      if (this.map.isMoving()) {
+        if (!this.nightWaitMove) {
+          this.nightWaitMove = true;
+          this.map.once('moveend', () => {
+            this.nightWaitMove = false;
+            this.updateNightTiles();
+          });
+        }
+        return;
+      }
       this.nightLastApply = performance.now();
       const next = nightTileUrl(this.simTime, this.nightAll);
       const src = this.map.getSource('night') as { setTiles?: (t: string[]) => void } | undefined;

@@ -49,7 +49,8 @@ function fmtLocal(ms: number) {
  */
 export function NightPanel({ engine }: { engine: EarthEngine }) {
   const [simTime, setSimTime] = useState(() => Date.now());
-  const [playing, setPlaying] = useState(true);
+  // 預設停在現在的時間；要看晨昏線移動再按播放
+  const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(600);
   const [allLights, setAllLights] = useState(false);
   const ref = useRef<HTMLDivElement>(null);

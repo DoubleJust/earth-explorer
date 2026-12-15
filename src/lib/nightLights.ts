@@ -90,6 +90,14 @@ function makeCanvas(): OffscreenCanvas | HTMLCanvasElement {
   return c;
 }
 
+/**
+ * 亮度曲線：Black Marble 在大城市周圍會「暈開」（感測器約 750 m 解析度＋光害擴散），
+ * 用 gamma 壓低中間亮度，讓暈開的部分變暗、市中心維持亮白，看起來比較不糊、不過曝。
+ */
+const GAMMA = 1.6;
+const TONE = new Uint8ClampedArray(256);
+for (let v = 0; v < 256; v++) TONE[v] = Math.round(255 * (v / 255) ** GAMMA);
+
 /** 依時間把原圖的白天部分變透明 */
 function composite(base: Uint8ClampedArray, z: number, x: number, y: number, ms: number, allLights: boolean) {
   const out = new Uint8ClampedArray(base.length);
@@ -111,9 +119,9 @@ function composite(base: Uint8ClampedArray, z: number, x: number, y: number, ms:
     let i = py * SIZE * 4;
     for (let px = 0; px < SIZE; px++, i += 4) {
       const alpha = allLights ? 1 : nightness(a + b * cosH[px]);
-      out[i] = base[i];
-      out[i + 1] = base[i + 1];
-      out[i + 2] = base[i + 2];
+      out[i] = TONE[base[i]];
+      out[i + 1] = TONE[base[i + 1]];
+      out[i + 2] = TONE[base[i + 2]];
       out[i + 3] = Math.round(base[i + 3] * alpha);
     }
   }
