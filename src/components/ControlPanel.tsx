@@ -24,6 +24,8 @@ interface Props {
   baseLayer: BaseLayerId;
   labels: boolean;
   labelsAllowed: boolean;
+  /** 夜景模式中白天側固定用衛星影像 */
+  night?: boolean;
   terrain: boolean;
   addMode: boolean;
   markerColor: string;
@@ -132,6 +134,11 @@ export function ControlPanel(p: Props) {
         {menu === 'layers' && (
           <div className="glass absolute top-0 right-full mr-2 w-60 rounded-2xl p-2 text-slate-100">
             <p className="px-2 pt-1 pb-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">底圖</p>
+            {p.night && (
+              <p className="mx-2 mb-1.5 rounded-lg bg-indigo-400/15 px-2 py-1 text-[11px] text-indigo-200">
+                夜景模式中，白天那一側固定顯示衛星影像；切回白天會恢復這裡選的底圖。
+              </p>
+            )}
             {availableBaseLayers().map((l) => (
               <button
                 key={l.id}

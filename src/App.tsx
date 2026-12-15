@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ControlPanel } from './components/ControlPanel';
 import { GlobeView } from './components/GlobeView';
 import { MarkerCard, PlaceCard, type PlaceInfo } from './components/InfoCard';
+import { DayNightToggle, NightPanel } from './components/NightMode';
 import { LoadingScreen } from './components/LoadingScreen';
 import { SearchBar } from './components/SearchBar';
 import { StatusBar } from './components/StatusBar';
@@ -32,6 +33,7 @@ export default function App() {
   const [baseLayer, setBaseLayer] = useState<BaseLayerId>(defaultBaseLayer);
   const [labels, setLabels] = useState(true);
   const [terrain, setTerrain] = useState(true);
+  const [night, setNight] = useState(false);
   const [addMode, setAddMode] = useState(false);
   const [markerColor, setMarkerColor] = useState<string>(MARKER_COLORS[0].hex);
 
@@ -121,8 +123,11 @@ export default function App() {
     engine.setBaseLayer(baseLayer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, baseLayer]);
-  // 街道類底圖自帶地名，避免與標籤層重複
-  const labelsAllowed = !layerHasOwnLabels(baseLayer);
+  useEffect(() => {
+    engine?.setNightMode(night);
+  }, [engine, night]);
+  // 街道類底圖自帶地名，避免與標籤層重複（夜景模式用衛星影像，地名可開關）
+  const labelsAllowed = night || !layerHasOwnLabels(baseLayer);
   useEffect(() => {
     engine?.setLabels(labels && labelsAllowed);
   }, [engine, labels, labelsAllowed]);
@@ -251,6 +256,7 @@ export default function App() {
             baseLayer={baseLayer}
             labels={labels}
             labelsAllowed={labelsAllowed}
+            night={night}
             terrain={terrain}
             addMode={addMode}
             markerColor={markerColor}
@@ -311,6 +317,9 @@ export default function App() {
           )}
 
           <StatusBar cursor={cursor} camera={camera} online={online} loadingTiles={pending} />
+
+          <DayNightToggle night={night} onChange={setNight} />
+          {night && <NightPanel engine={engine} />}
 
           {addMode && (
             <div className="pointer-events-none absolute top-16 left-1/2 z-20 -translate-x-1/2 rounded-full bg-cyan-400 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg sm:top-auto sm:bottom-20">

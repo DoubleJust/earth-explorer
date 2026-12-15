@@ -16,7 +16,7 @@ export interface PlaceInfo {
 function Shell({ children, onClose, accent }: { children: ReactNode; onClose: () => void; accent: string }) {
   return (
     <div
-      className="glass absolute inset-x-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1.25rem)] z-30 max-h-[45vh] overflow-y-auto rounded-2xl p-4 text-slate-100 sm:inset-x-auto sm:top-[4.75rem] sm:bottom-auto sm:left-4 sm:w-[340px] sm:max-h-[calc(100vh-10rem)]"
+      className="glass absolute inset-x-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1.25rem)] z-30 max-h-[45vh] overflow-y-auto rounded-2xl p-4 text-slate-100 sm:inset-x-auto sm:top-[4.75rem] sm:bottom-auto sm:left-4 sm:w-[340px] sm:max-h-[calc(100vh-10rem)]"
       style={{ borderTop: `2px solid ${accent}` }}
     >
       <button onClick={onClose} className="absolute top-3 right-3 text-slate-400 hover:text-white" aria-label="關閉資訊卡">

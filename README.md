@@ -51,3 +51,32 @@ npm run dev
 1. 在 GitHub 建一個新的 repo，把這個資料夾推上去（`main` 分支）。
 2. repo 的 **Settings → Pages → Source** 選 **GitHub Actions**。
 3. 之後每次推到 `main`，`.github/workflows/deploy.yml` 會自動建置並發佈，約 1–2 分鐘。
+
+## 夜景模式（Earth at Night）
+
+右上角（手機在搜尋欄下方）的「白天／夜景」切換，切換時畫面淡出淡入。
+
+- **畫面組成**：白天那一側是 Esri 衛星影像；夜晚那一側疊上 NASA Black Marble 2016 夜間燈光，晨昏帶平滑過渡。地形、3D 傾斜、旋轉、縮放、搜尋、標記照常可用。
+- **晨昏線**：依模擬時間（UTC）計算太陽直射點（USNO 低精度太陽位置公式，誤差約 0.01°），每張燈光圖磚逐點算太陽高度角：地平線上 3° 以上全透明、地平線下 8° 以下全亮。
+- **時間面板**：顯示 UTC 與本地時間；播放／暫停、速度（即時、1 分/秒、10 分/秒、1 小時/秒）、拖曳調整一天中的時刻、±1 小時、±1 天、「現在」。
+- **全球燈光**：勾選後不分晝夜顯示全球燈光（類似 NASA 的 Earth at Night 合成圖）。
+
+### 資料來源與限制
+
+| 項目 | 內容 |
+|---|---|
+| 圖層 | NASA GIBS `VIIRS_Black_Marble`（2016-01-01），Web Mercator 圖磚 |
+| 網址 | `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png` |
+| 金鑰 | 不需要；允許跨網域讀取像素 |
+| 授權 | NASA 影像原則上不受著作權限制，可自由使用，需標示來源（已放在地圖右下角版權標示） |
+| 解析度 | 最大 zoom 8（約 500 m／像素）；再放大時沿用 zoom 8 影像放大，會變模糊 |
+| 年份 | 2016 年合成圖，不是即時燈光；之後新蓋的城市不會出現 |
+
+替代方案：同一服務的 `VIIRS_CityLights_2012`（2012 年，JPEG）；需要較新或每日資料時，可用 NASA Black Marble VNP46 產品（需 Earthdata 帳號下載後自行切圖磚）。
+
+### 相關檔案
+
+- `src/lib/nightLights.ts`：太陽位置計算、`night://` 圖磚協定（取 Black Marble 原圖 → 依時間算透明度 → 回傳 ImageBitmap）
+- `src/lib/engine.ts`：`setNightMode()`、`setSimTime()`、`setNightAllLights()`；夜景樣式（衛星影像＋燈光圖層、夜間大氣光暈）
+- `src/components/NightMode.tsx`：白天／夜景切換鈕、時間面板
+- `src/App.tsx`、`src/components/ControlPanel.tsx`、`src/components/InfoCard.tsx`：接上切換狀態、圖層選單提示、手機版卡片位置

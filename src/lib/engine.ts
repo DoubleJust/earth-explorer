@@ -13,11 +13,14 @@ import { HOME_VIEW, IS_MOBILE, URLS } from './config';
 import type { GeoResult } from './geocode';
 import type { BaseLayerId } from './layerDefs';
 import { cachedFetch, dropLegacyCache, registerTileCache, toCached } from './tileCache';
+import { NIGHT_ATTRIBUTION, NIGHT_MAX_ZOOM, nightTileUrl, registerNightLights } from './nightLights';
 
 // MapLibre 的解析工作在 Web Worker 執行；交給 Vite 打包成獨立檔案
 setWorkerUrl(workerUrl);
 // 看過的圖磚存在手機／電腦裡，下次直接讀（不依賴 service worker）
 registerTileCache();
+// 夜景模式的 night:// 圖磚（NASA Black Marble ＋ 晨昏線）
+registerNightLights();
 dropLegacyCache();
 
 export interface GeoPoint {
@@ -117,6 +120,13 @@ export class EarthEngine {
   private baseId: BaseLayerId = 'street';
   private labels = true;
   private terrain = true;
+  /** 夜景模式：白天衛星影像 ＋ 依模擬時間只在夜晚那一側顯示的城市燈光 */
+  private night = false;
+  private nightAll = false;
+  private simTime = Date.now();
+  private nightUrl = '';
+  private nightTimer = 0;
+  private nightLastApply = 0;
   private styleToken = 0;
   private styleQueued = false;
   private autoRotate = false;
@@ -248,6 +258,58 @@ export class EarthEngine {
     this.queueStyle();
   }
 
+  // ───────────────────────── 夜景模式 ─────────────────────────
+
+  /** 切換白天／夜景；換樣式前後淡出淡入，避免畫面硬切 */
+  setNightMode(on: boolean) {
+    if (on === this.night) return;
+    this.night = on;
+    const canvas = this.map.getCanvasContainer();
+    canvas.style.transition = 'opacity 350ms ease';
+    canvas.style.opacity = '0';
+    window.setTimeout(() => {
+      if (this.destroyed) return;
+      this.queueStyle();
+      const show = () => {
+        canvas.style.opacity = '1';
+      };
+      this.map.once('idle', show);
+      window.setTimeout(show, 1500); // 網路慢時不要一直黑著
+    }, 350);
+  }
+
+  /** 模擬時間（UTC 毫秒）；晨昏線跟著移動 */
+  setSimTime(ms: number) {
+    this.simTime = ms;
+    this.updateNightTiles();
+  }
+
+  /** true：不管晝夜，全球都顯示燈光（類似 NASA 的 Earth at Night 合成圖） */
+  setNightAllLights(all: boolean) {
+    this.nightAll = all;
+    this.updateNightTiles();
+  }
+
+  /** 只換夜景圖磚的時間參數；最多每 0.4 秒更新一次 */
+  private updateNightTiles() {
+    if (!this.night) return;
+    const url = nightTileUrl(this.simTime, this.nightAll);
+    if (url === this.nightUrl) return;
+    const wait = 400 - (performance.now() - this.nightLastApply);
+    clearTimeout(this.nightTimer);
+    const apply = () => {
+      this.nightTimer = 0;
+      this.nightLastApply = performance.now();
+      const next = nightTileUrl(this.simTime, this.nightAll);
+      const src = this.map.getSource('night') as { setTiles?: (t: string[]) => void } | undefined;
+      if (!src?.setTiles || next === this.nightUrl) return;
+      this.nightUrl = next;
+      src.setTiles([next]);
+    };
+    if (wait <= 0) apply();
+    else this.nightTimer = window.setTimeout(apply, wait);
+  }
+
   /** 同一輪內的多次設定合併成一次樣式更新 */
   private queueStyle() {
     if (this.styleQueued) return;
@@ -283,7 +345,8 @@ export class EarthEngine {
   }
 
   private async buildStyle(): Promise<StyleSpecification> {
-    const isSat = this.baseId === 'satellite';
+    // 夜景模式一律用衛星影像當白天那一側
+    const isSat = this.baseId === 'satellite' || this.night;
     const styleUrl =
       this.baseId === 'bright' ? URLS.styleBright : URLS.styleLiberty;
     const base = clone(await fetchStyle(styleUrl));
@@ -317,6 +380,24 @@ export class EarthEngine {
           return v as LayerSpecification;
         });
       layers = [{ id: 'esri', type: 'raster', source: 'esri' }, ...labelLayers];
+      if (this.night) {
+        this.nightUrl = nightTileUrl(this.simTime, this.nightAll);
+        sources.night = {
+          type: 'raster',
+          tiles: [this.nightUrl],
+          tileSize: 256,
+          maxzoom: NIGHT_MAX_ZOOM,
+          attribution: NIGHT_ATTRIBUTION,
+        };
+        const nightLayer: LayerSpecification = {
+          id: 'night-lights',
+          type: 'raster',
+          source: 'night',
+          // 換時間時新舊圖磚直接替換，不做淡入（否則晨昏線會閃）
+          paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' },
+        };
+        layers = [layers[0], nightLayer, ...layers.slice(1)];
+      }
     } else {
       layers = base.layers;
     }
@@ -352,16 +433,27 @@ export class EarthEngine {
       sources,
       layers,
       projection: { type: 'globe' },
-      sky: {
-        'sky-color': '#0b1630',
-        'horizon-color': '#9cc8ff',
-        'fog-color': '#ffffff',
-        'sky-horizon-blend': 0.5,
-        'horizon-fog-blend': 0.5,
-        'fog-ground-blend': 0.9,
-        // 遠看時顯示大氣光暈，近看時淡出
-        'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0],
-      },
+      sky: this.night
+        ? {
+            // 夜景：太空更黑，地球邊緣留一圈淡藍色大氣光暈
+            'sky-color': '#000308',
+            'horizon-color': '#3d74d6',
+            'fog-color': '#0a1530',
+            'sky-horizon-blend': 0.6,
+            'horizon-fog-blend': 0.6,
+            'fog-ground-blend': 0.95,
+            'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.8, 5, 0.8, 7, 0],
+          }
+        : {
+            'sky-color': '#0b1630',
+            'horizon-color': '#9cc8ff',
+            'fog-color': '#ffffff',
+            'sky-horizon-blend': 0.5,
+            'horizon-fog-blend': 0.5,
+            'fog-ground-blend': 0.9,
+            // 遠看時顯示大氣光暈，近看時淡出
+            'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0],
+          },
       terrain: this.terrain ? { source: 'terrain-dem', exaggeration: 1 } : undefined,
     };
   }
@@ -622,6 +714,7 @@ export class EarthEngine {
     this.destroyed = true;
     this.attribObserver?.disconnect();
     clearTimeout(this.pendingClick);
+    clearTimeout(this.nightTimer);
     cancelAnimationFrame(this.rotateFrame);
     cancelAnimationFrame(this.cursorFrame);
     this.map.remove();
