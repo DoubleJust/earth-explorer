@@ -67,7 +67,7 @@ export function nightnessAt(lat: number, lon: number, ms: number): number {
 const decoded = new Map<string, Promise<Uint8ClampedArray | null>>();
 const MAX_DECODED = 96; // 約 25 MB
 
-function loadBase(z: number, x: number, y: number, signal: AbortSignal) {
+function loadBase(z: number, x: number, y: number) {
   const key = `${z}/${x}/${y}`;
   let p = decoded.get(key);
   if (p) {
@@ -77,7 +77,9 @@ function loadBase(z: number, x: number, y: number, signal: AbortSignal) {
   }
   p = (async () => {
     const url = BLACK_MARBLE.replace('{z}', `${z}`).replace('{x}', `${x}`).replace('{y}', `${y}`);
-    const res = await cachedFetch(url, signal);
+    // 不帶個別請求的取消訊號：同一張原圖會被好幾個圖磚請求共用（不同時間參數），
+    // 一個請求因為地圖移動被取消時，不能連帶讓別的請求失敗、留下永久破洞。
+    const res = await cachedFetch(url);
     if (!res.ok) return null;
     const bmp = await createImageBitmap(await res.blob());
     const canvas = makeCanvas();
@@ -137,6 +139,62 @@ function composite(base: Uint8ClampedArray, z: number, x: number, y: number, ms:
   return out;
 }
 
+// ───────────────────────── 夜晚底色 ─────────────────────────
+
+/** 夜晚海面的顏色（跟燈光圖磚上海洋的顏色一致） */
+export const NIGHT_SHADE_COLOR = '#000003'; // Black Marble 海面 (4,5,15) 套上 gamma 1.6 後的值
+const SHADE_SIN = Math.sin(-9 * RAD); // 比燈光圖磚完全不透明的 -8° 再深 1°
+const MAX_LAT = 85.06;
+
+/**
+ * 「深夜」區域的多邊形（太陽在地平線下 9° 以下）。墊在燈光圖磚底下，由 GPU 立即畫出：
+ * 移動地球時，燈光圖磚還沒算好的地方會是暗的，而不是露出底下白天的衛星影像。
+ * 圖磚算好後會完全蓋住它（那裡的圖磚本來就是不透明的），所以平常看不到這層。
+ */
+export function nightShade(ms: number, allLights: boolean) {
+  const rects: number[][][][] = [];
+  const rect = (x0: number, y0: number, x1: number, y1: number) =>
+    rects.push([[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]);
+  if (allLights) {
+    rect(-180, -MAX_LAT, 180, MAX_LAT);
+  } else {
+    const sun = subsolarPoint(ms);
+    const sinDec = Math.sin(sun.lat * RAD);
+    const cosDec = Math.cos(sun.lat * RAD);
+    const sinE = (lat: number, lon: number) =>
+      Math.sin(lat * RAD) * sinDec + Math.cos(lat * RAD) * cosDec * Math.cos((lon - sun.lon) * RAD);
+    const DX = 2;
+    const DY = 0.5;
+    for (let x0 = -180; x0 < 180; x0 += DX) {
+      const x1 = x0 + DX;
+      let start: number | null = null;
+      for (let y0 = -MAX_LAT; y0 < MAX_LAT; y0 += DY) {
+        const y1 = Math.min(MAX_LAT, y0 + DY);
+        // 四個角都夠暗才算深夜（保守，邊緣只會縮進、不會凸出到晨昏帶）
+        const dark = Math.max(sinE(y0, x0), sinE(y0, x1), sinE(y1, x0), sinE(y1, x1)) < SHADE_SIN;
+        if (dark && start === null) start = y0;
+        if (!dark && start !== null) {
+          rect(x0, start, x1, y0);
+          start = null;
+        }
+      }
+      if (start !== null) rect(x0, start, x1, MAX_LAT);
+    }
+  }
+  return {
+    type: 'FeatureCollection' as const,
+    features: rects.length
+      ? [{ type: 'Feature' as const, properties: {}, geometry: { type: 'MultiPolygon' as const, coordinates: rects } }]
+      : [],
+  };
+}
+
+/** 從圖磚網址取出量化後的時間，讓底色跟燈光圖磚用同一個時間 */
+export function nightUrlTime(url: string) {
+  const m = /\?t=(\d+)&all=([01])/.exec(url);
+  return { t: m ? Number(m[1]) : Date.now(), all: m?.[2] === '1' };
+}
+
 let registered = false;
 
 /** 圖磚網址：time 取整到 2 分鐘（晨昏線移動 0.5°），避免每一格動畫都重算 */
@@ -152,7 +210,8 @@ export function registerNightLights() {
     const m = /^night:\/\/(\d+)\/(\d+)\/(\d+)\?t=(\d+)&all=([01])/.exec(params.url);
     if (!m) throw new Error(`bad night url ${params.url}`);
     const [z, x, y, t] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-    const base = await loadBase(z, x, y, abort.signal);
+    const base = await loadBase(z, x, y);
+    if (abort.signal.aborted) throw new DOMException('aborted', 'AbortError');
     if (!base) throw new Error('night tile unavailable');
     const pixels = composite(base, z, x, y, t, m[5] === '1');
     const bitmap = await createImageBitmap(new ImageData(pixels as Uint8ClampedArray<ArrayBuffer>, SIZE, SIZE));

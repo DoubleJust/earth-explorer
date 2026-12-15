@@ -13,7 +13,16 @@ import { HOME_VIEW, IS_MOBILE, URLS } from './config';
 import type { GeoResult } from './geocode';
 import type { BaseLayerId } from './layerDefs';
 import { cachedFetch, dropLegacyCache, registerTileCache, toCached } from './tileCache';
-import { NIGHT_ATTRIBUTION, NIGHT_MAX_ZOOM, nightnessAt, nightTileUrl, registerNightLights } from './nightLights';
+import {
+  NIGHT_ATTRIBUTION,
+  NIGHT_MAX_ZOOM,
+  NIGHT_SHADE_COLOR,
+  nightnessAt,
+  nightShade,
+  nightTileUrl,
+  nightUrlTime,
+  registerNightLights,
+} from './nightLights';
 import { buildNightStreets, lightsOpacity, streetOpacity, type NightStreetLayer } from './nightStreets';
 
 // MapLibre 的解析工作在 Web Worker 執行；交給 Vite 打包成獨立檔案
@@ -311,6 +320,7 @@ export class EarthEngine {
       for (const prop of h.props) this.map.setPaintProperty(h.id, prop as Parameters<MlMap["setPaintProperty"]>[1], street);
     }
     if (this.map.getLayer('night-lights')) this.map.setPaintProperty('night-lights', 'raster-opacity', lightsOpacity(f));
+    if (this.map.getLayer('night-shade')) this.map.setPaintProperty('night-shade', 'fill-opacity', lightsOpacity(f));
   }
 
   /** true：不管晝夜，全球都顯示燈光（類似 NASA 的 Earth at Night 合成圖） */
@@ -347,9 +357,17 @@ export class EarthEngine {
       if (!src?.setTiles || next === this.nightUrl) return;
       this.nightUrl = next;
       src.setTiles([next]);
+      this.updateNightShade();
     };
     if (wait <= 0) apply();
     else this.nightTimer = window.setTimeout(apply, wait);
+  }
+
+  /** 深夜底色跟著燈光圖磚的時間一起換 */
+  private updateNightShade() {
+    const src = this.map.getSource('night-shade') as { setData?: (d: ReturnType<typeof nightShade>) => void } | undefined;
+    const { t, all } = nightUrlTime(this.nightUrl);
+    src?.setData?.(nightShade(t, all));
   }
 
   /** 同一輪內的多次設定合併成一次樣式更新 */
@@ -432,8 +450,16 @@ export class EarthEngine {
           maxzoom: NIGHT_MAX_ZOOM,
           attribution: NIGHT_ATTRIBUTION,
         };
+        const shadeTime = nightUrlTime(this.nightUrl);
+        sources['night-shade'] = { type: 'geojson', data: nightShade(shadeTime.t, shadeTime.all) };
         const f = this.centerNightness();
         this.nightCenterF = f;
+        const shadeLayer: LayerSpecification = {
+          id: 'night-shade',
+          type: 'fill',
+          source: 'night-shade',
+          paint: { 'fill-color': NIGHT_SHADE_COLOR, 'fill-antialias': false, 'fill-opacity': lightsOpacity(f) },
+        };
         const nightLayer: LayerSpecification = {
           id: 'night-lights',
           type: 'raster',
@@ -443,7 +469,7 @@ export class EarthEngine {
         };
         const streets = buildNightStreets(base.layers, f, this.labels);
         this.nightStreetHandles = streets.handles;
-        layers = [layers[0], nightLayer, ...streets.layers, ...layers.slice(1)];
+        layers = [layers[0], shadeLayer, nightLayer, ...streets.layers, ...layers.slice(1)];
       }
     } else {
       layers = base.layers;
