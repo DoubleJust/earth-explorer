@@ -1,0 +1,360 @@
+/**
+ * 手勢模式：用前鏡頭辨識手勢來轉動／縮放地球、切換與播放航段。
+ *
+ * - 手部辨識用 Google MediaPipe HandLandmarker（@mediapipe/tasks-vision，版本固定在 package.json）。
+ *   影像只在本機分析，不會上傳。
+ * - wasm 與模型放在自己的網站上（vite.config.ts 的 mediapipeAssets()、public/models/），不從 CDN 載入。
+ * - MediaPipe 會固定把使用統計送到 Google（odml.pa.googleapis.com），而且沒有關閉選項；
+ *   載入前先裝上 blockMediapipeTelemetry()，讓那個請求直接失敗，記錄器失敗一次就會自己停掉。
+ * - 關掉手勢模式時立刻停掉鏡頭並釋放辨識器。
+ */
+import type { HandLandmarker, NormalizedLandmark } from '@mediapipe/tasks-vision';
+import type { EarthEngine } from './engine';
+
+export const MEDIAPIPE_VERSION = __MEDIAPIPE_VERSION__;
+const TELEMETRY_HOST = 'odml.pa.googleapis.com';
+
+let telemetryBlocked = false;
+/** 攔下 MediaPipe 的使用統計請求（只擋這一個網域，其他請求照常） */
+export function blockMediapipeTelemetry() {
+  if (telemetryBlocked) return;
+  telemetryBlocked = true;
+  const orig = window.fetch.bind(window);
+  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    try {
+      if (new URL(url, location.href).hostname === TELEMETRY_HOST) {
+        console.debug('[gestures] 已擋下 MediaPipe 使用統計');
+        return Promise.reject(new TypeError('blocked by Earth Explorer'));
+      }
+    } catch {
+      /* 網址解析失敗就照常送出 */
+    }
+    return orig(input, init);
+  };
+}
+
+export type GestureName = 'none' | 'palm' | 'pinch' | 'fist' | 'point' | 'thumbsUp' | 'twoHands';
+
+export const GESTURE_LABELS: Record<GestureName, string> = {
+  none: '沒有看到手',
+  palm: '張開手掌：轉動地球',
+  pinch: '捏合：上下移動縮放',
+  fist: '握拳：暫停',
+  point: '比食指：左右揮切換航段',
+  thumbsUp: '比讚：播放',
+  twoHands: '雙手張開：拉開放大、靠近縮小',
+};
+
+export interface GestureState {
+  phase: 'loading' | 'camera' | 'running' | 'error';
+  gesture: GestureName;
+  hands: number;
+  message?: string;
+  /** 剛觸發的動作（顯示在預覽下方約一秒） */
+  action?: string;
+}
+
+export interface GestureActions {
+  /** 下一段／上一段航線（dir = 1 / -1） */
+  step: (dir: 1 | -1) => void;
+  play: () => void;
+  pause: () => void;
+}
+
+type P = NormalizedLandmark;
+const dist = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** 手指伸直：指尖離手腕比第二指節遠 */
+function extended(lm: P[], tip: number, pip: number) {
+  return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.12;
+}
+
+export function classify(lm: P[]): GestureName {
+  const size = dist(lm[0], lm[9]) || 1e-3; // 手腕到中指根部：手的大小
+  const idx = extended(lm, 8, 6);
+  const mid = extended(lm, 12, 10);
+  const ring = extended(lm, 16, 14);
+  const pinky = extended(lm, 20, 18);
+  const pinchD = dist(lm[4], lm[8]) / size;
+  const thumbOut = dist(lm[4], lm[5]) / size > 0.75;
+  const curled = !idx && !mid && !ring && !pinky;
+
+  if (pinchD < 0.28 && mid) return 'pinch'; // 拇指碰食指、其他手指還張著（OK 手勢）
+  if (curled && thumbOut && lm[4].y < lm[5].y - 0.25 * size && lm[4].y < lm[0].y) return 'thumbsUp';
+  if (curled) return 'fist';
+  if (idx && !mid && !ring && !pinky) return 'point';
+  if (idx && mid && ring && pinky) return 'palm';
+  return 'none';
+}
+
+/** 手掌中心：手腕與四個指根的平均，比指尖穩定 */
+function palmCenter(lm: P[]) {
+  const ids = [0, 5, 9, 13, 17];
+  let x = 0;
+  let y = 0;
+  for (const i of ids) {
+    x += lm[i].x;
+    y += lm[i].y;
+  }
+  return { x: x / ids.length, y: y / ids.length };
+}
+
+const CONFIRM_FRAMES = 3; // 同一個手勢連續幾格才算數，避免一閃而過的誤判
+const HOLD_MS = 600; // 比讚、握拳要維持多久才觸發
+const SWIPE_COOLDOWN_MS = 1200;
+
+export class GestureController {
+  private landmarker: HandLandmarker | null = null;
+  private stream: MediaStream | null = null;
+  private frame = 0;
+  private stopped = false;
+  private lastVideoTime = -1;
+  private state: GestureState = { phase: 'loading', gesture: 'none', hands: 0 };
+  // 手勢判斷的暫存
+  private candidate: GestureName = 'none';
+  private candidateCount = 0;
+  private gesture: GestureName = 'none';
+  private gestureSince = 0;
+  private holdFired = false;
+  private smooth: { x: number; y: number } | null = null;
+  private twoHandDist = 0;
+  private swipeTrail: { t: number; x: number }[] = [];
+  private lastSwipe = 0;
+  private actionUntil = 0;
+  lastLandmarks: P[][] = [];
+
+  constructor(
+    private engine: EarthEngine,
+    private video: HTMLVideoElement,
+    private actions: GestureActions,
+    private onState: (s: GestureState) => void,
+  ) {}
+
+  private emit(patch: Partial<GestureState>) {
+    this.state = { ...this.state, ...patch };
+    this.onState(this.state);
+  }
+
+  async start() {
+    try {
+      blockMediapipeTelemetry();
+      this.emit({ phase: 'loading', message: '載入手勢辨識（第一次約 20 MB）…' });
+      const base = new URL(`./mediapipe/${MEDIAPIPE_VERSION}`, document.baseURI).href;
+      const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision');
+      const fileset = await FilesetResolver.forVisionTasks(base);
+      const opts = (delegate: 'GPU' | 'CPU') => ({
+        baseOptions: { modelAssetPath: new URL('./models/hand_landmarker.task', document.baseURI).href, delegate },
+        runningMode: 'VIDEO' as const,
+        numHands: 2,
+        minHandDetectionConfidence: 0.6,
+        minHandPresenceConfidence: 0.6,
+        minTrackingConfidence: 0.5,
+      });
+      let lm: HandLandmarker;
+      try {
+        lm = await HandLandmarker.createFromOptions(fileset, opts('GPU'));
+      } catch {
+        lm = await HandLandmarker.createFromOptions(fileset, opts('CPU'));
+      }
+      if (this.stopped) {
+        lm.close();
+        return;
+      }
+      this.landmarker = lm;
+
+      this.emit({ phase: 'camera', message: '請允許使用鏡頭' });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      if (this.stopped) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      this.stream = stream;
+      this.video.srcObject = stream;
+      this.video.muted = true;
+      this.video.playsInline = true;
+      await this.video.play();
+      this.emit({ phase: 'running', message: undefined });
+      this.loop();
+    } catch (e) {
+      if (this.stopped) return;
+      const name = (e as { name?: string })?.name;
+      const message =
+        name === 'NotAllowedError'
+          ? '沒有鏡頭權限：請在瀏覽器設定允許這個網站使用鏡頭'
+          : name === 'NotFoundError'
+            ? '找不到鏡頭'
+            : '手勢辨識載入失敗，請稍後再試';
+      this.emit({ phase: 'error', message });
+      this.release();
+    }
+  }
+
+  stop() {
+    this.stopped = true;
+    this.release();
+  }
+
+  private release() {
+    cancelAnimationFrame(this.frame);
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    this.video.srcObject = null;
+    this.landmarker?.close();
+    this.landmarker = null;
+  }
+
+  private loop = () => {
+    if (this.stopped || !this.landmarker) return;
+    const v = this.video;
+    if (v.readyState >= 2 && v.currentTime !== this.lastVideoTime) {
+      this.lastVideoTime = v.currentTime;
+      const now = performance.now();
+      const res = this.landmarker.detectForVideo(v, now);
+      this.lastLandmarks = res.landmarks;
+      this.handle(res.landmarks, now);
+    }
+    this.frame = requestAnimationFrame(this.loop);
+  };
+
+  private flash(text: string, now: number) {
+    this.actionUntil = now + 1200;
+    this.emit({ action: text });
+  }
+
+  private handle(hands: P[][], now: number) {
+    if (this.state.action && now > this.actionUntil) this.emit({ action: undefined });
+    const map = this.engine.map;
+    const canvas = map.getCanvas();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+
+    // 兩隻手都張開：兩手距離變大放大、變小縮小
+    if (hands.length === 2) {
+      const a = palmCenter(hands[0]);
+      const b = palmCenter(hands[1]);
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const open = classify(hands[0]) === 'palm' && classify(hands[1]) === 'palm';
+      if (open && this.twoHandDist > 0) {
+        const dz = Math.log2(d / this.twoHandDist) * 2.2;
+        if (Math.abs(dz) > 0.01) map.setZoom(Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), map.getZoom() + dz)));
+      }
+      this.twoHandDist = open ? d : 0;
+      this.smooth = null;
+      this.setGesture(open ? 'twoHands' : 'none', now, 2);
+      return;
+    }
+    this.twoHandDist = 0;
+
+    if (hands.length === 0) {
+      this.smooth = null;
+      this.swipeTrail = [];
+      this.setGesture('none', now, 0);
+      return;
+    }
+
+    const lm = hands[0];
+    const raw = classify(lm);
+    // 連續幾格同一手勢才切換
+    if (raw === this.candidate) this.candidateCount++;
+    else {
+      this.candidate = raw;
+      this.candidateCount = 1;
+    }
+    const g = this.candidateCount >= CONFIRM_FRAMES ? raw : this.gesture;
+    this.setGesture(g, now, 1);
+
+    // 手掌中心（前鏡頭畫面左右相反：使用者往右移，影像 x 變小）
+    const c = palmCenter(lm);
+    const p = { x: 1 - c.x, y: c.y };
+    const prev = this.smooth;
+    const s = prev ? { x: prev.x + (p.x - prev.x) * 0.5, y: prev.y + (p.y - prev.y) * 0.5 } : p;
+    this.smooth = s;
+    const dx = prev ? s.x - prev.x : 0;
+    const dy = prev ? s.y - prev.y : 0;
+    const DEAD = 0.003; // 很小的抖動不動
+
+    if (g === 'palm' && prev) {
+      const mx = Math.abs(dx) > DEAD ? dx : 0;
+      const my = Math.abs(dy) > DEAD ? dy : 0;
+      // 像抓著地球拖：手往右，地球往右轉
+      if (mx || my) map.panBy([-mx * w * 1.6, -my * h * 1.6], { duration: 0 });
+    } else if (g === 'pinch' && prev) {
+      // 捏著往上放大、往下縮小
+      if (Math.abs(dy) > DEAD) {
+        const z = map.getZoom() - dy * 9;
+        map.setZoom(Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), z)));
+      }
+    }
+
+    // 比食指左右揮：切換航段
+    if (g === 'point') {
+      this.swipeTrail.push({ t: now, x: s.x });
+      this.swipeTrail = this.swipeTrail.filter((q) => now - q.t < 350);
+      const first = this.swipeTrail[0];
+      const moved = s.x - first.x;
+      if (now - this.lastSwipe > SWIPE_COOLDOWN_MS && Math.abs(moved) > 0.18) {
+        this.lastSwipe = now;
+        this.swipeTrail = [];
+        const dir = moved > 0 ? 1 : -1;
+        this.actions.step(dir);
+        this.flash(dir > 0 ? '下一段航線 ▶' : '◀ 上一段航線', now);
+      }
+    } else {
+      this.swipeTrail = [];
+    }
+
+    // 比讚、握拳：維持一下才觸發，每次只觸發一次
+    if ((g === 'thumbsUp' || g === 'fist') && !this.holdFired && now - this.gestureSince > HOLD_MS) {
+      this.holdFired = true;
+      if (g === 'thumbsUp') {
+        this.actions.play();
+        this.flash('▶ 播放', now);
+      } else {
+        this.actions.pause();
+        this.flash('⏸ 暫停', now);
+      }
+    }
+  }
+
+  private setGesture(g: GestureName, now: number, hands: number) {
+    if (g !== this.gesture) {
+      this.gesture = g;
+      this.gestureSince = now;
+      this.holdFired = false;
+    }
+    if (g !== this.state.gesture || hands !== this.state.hands) this.emit({ gesture: g, hands });
+  }
+}
+
+/** 畫手部骨架（預覽畫面用，左右翻轉成鏡像） */
+const BONES = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
+];
+export function drawHands(ctx: CanvasRenderingContext2D, hands: P[][]) {
+  const { width: w, height: h } = ctx.canvas;
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(103, 232, 249, 0.9)';
+  ctx.fillStyle = '#fde68a';
+  for (const lm of hands) {
+    ctx.beginPath();
+    for (const [a, b] of BONES) {
+      ctx.moveTo((1 - lm[a].x) * w, lm[a].y * h);
+      ctx.lineTo((1 - lm[b].x) * w, lm[b].y * h);
+    }
+    ctx.stroke();
+    for (const p of lm) {
+      ctx.beginPath();
+      ctx.arc((1 - p.x) * w, p.y * h, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}

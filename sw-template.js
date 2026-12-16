@@ -5,11 +5,13 @@
  * - 地圖圖磚、字型、衛星影像、地形：由網頁本身（src/lib/tileCache.ts）快取，這裡不處理，
  *   因為 iPhone Safari 不一定把地圖 Web Worker 的請求交給 service worker。
  * - 搜尋（Nominatim / Photon）：一律走網路，不快取。
+ * - 手勢模式的 MediaPipe wasm 與手部模型（約 20 MB）：不預先快取，第一次開手勢模式時存起來，之後離線也能用。
  */
 const VERSION = '__VERSION__';
 const PRECACHE = ['./', ...__ASSETS__];
 const APP_CACHE = `app-${VERSION}`;
 const STYLE_CACHE = 'styles-v1';
+const GESTURE_CACHE = '__GESTURE_CACHE__';
 const NAV_TIMEOUT_MS = 3000;
 
 self.addEventListener('install', (event) => {
@@ -27,7 +29,7 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => (k.startsWith('app-') && k !== APP_CACHE) || k === 'tiles-v1').map((k) => caches.delete(k))),
+        Promise.all(keys.filter((k) => (k.startsWith('app-') && k !== APP_CACHE) || (k.startsWith('gesture-') && k !== GESTURE_CACHE) || k === 'tiles-v1').map((k) => caches.delete(k))),
       )
       .then(() => self.clients.claim()),
   );
@@ -48,6 +50,10 @@ self.addEventListener('fetch', (event) => {
   }
   // 自家檔案（檔名含雜湊，不會變）：快取優先
   if (new URL(url).origin === self.location.origin) {
+    if (/\/(mediapipe\/|models\/hand_landmarker)/.test(url)) {
+      event.respondWith(cacheFirst(req, GESTURE_CACHE));
+      return;
+    }
     // 忽略查詢字串（地圖 worker 會加 ?v=版本）與 Vary（<script crossorigin> 會帶 Origin 標頭）
     event.respondWith(caches.match(req, { ignoreSearch: true, ignoreVary: true }).then((hit) => hit || fetch(req)));
     return;
@@ -71,6 +77,15 @@ async function networkFirst(req) {
   } catch {
     return (await cache.match("./", { ignoreVary: true })) || Response.error();
   }
+}
+
+async function cacheFirst(req, name) {
+  const cache = await caches.open(name);
+  const hit = await cache.match(req, { ignoreVary: true });
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) cache.put(req, res.clone());
+  return res;
 }
 
 async function staleWhileRevalidate(req, name) {

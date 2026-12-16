@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ControlPanel } from './components/ControlPanel';
+import { GesturePanel } from './components/GesturePanel';
 import { GlobeView } from './components/GlobeView';
 import { MarkerCard, PlaceCard, PlaceStrip, type PlaceInfo } from './components/InfoCard';
 import { DayNightToggle, NightPanel } from './components/NightMode';
@@ -45,6 +46,7 @@ export default function App() {
   // 飛行路線
   const flights = useFlights();
   const [flightsOpen, setFlightsOpen] = useState(false);
+  const [gestures, setGestures] = useState(false);
   const [airports, setAirports] = useState<Map<string, Airport> | null>(null);
   const [airportsError, setAirportsError] = useState(false);
   const [airlines, setAirlines] = useState<AirlineDb | null>(null);
@@ -270,6 +272,8 @@ export default function App() {
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
+  const closeGestures = useCallback(() => setGestures(false), []);
+
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenEnabled) {
       push('此瀏覽器不支援全螢幕（iPhone 可用「加入主畫面」達到類似效果）');
@@ -389,6 +393,11 @@ export default function App() {
             compact={phone && flightsOpen}
             cardOpen={selection !== null}
             flightsOpen={flightsOpen}
+            gestures={gestures}
+            onGestures={(v) => {
+              setGestures(v);
+              if (v) setAutoRotate(false);
+            }}
             onFlights={(v) => {
               setFlightsOpen(v);
               if (v) {
@@ -462,6 +471,9 @@ export default function App() {
           <StatusBar cursor={cursor} camera={camera} online={online} loadingTiles={pending} />
 
           <DayNightToggle night={night} onChange={setNight} />
+          {gestures && (
+            <GesturePanel engine={engine} segments={segments} play={playState} onClose={closeGestures} />
+          )}
           {night && <NightPanel engine={engine} compact={phone && flightsOpen} />}
 
           {addMode && (

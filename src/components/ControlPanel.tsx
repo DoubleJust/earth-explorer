@@ -1,5 +1,6 @@
 import {
   Globe2,
+  Hand,
   Home,
   Layers,
   LocateFixed,
@@ -45,6 +46,8 @@ interface Props {
   onAddMode: (v: boolean) => void;
   onMarkerColor: (hex: string) => void;
   flightsOpen: boolean;
+  gestures: boolean;
+  onGestures: (on: boolean) => void;
   onFlights: (open: boolean) => void;
   /** 手機上開著飛行路線面板：工具列只留指北針與最後一組，讓面板有空間 */
   compact?: boolean;
@@ -92,6 +95,7 @@ const HELP_ITEMS: [ReactNode, string][] = [
   [<Layers className="h-4 w-4" />, '圖層：底圖、地名、3D 地形'],
   [<MapPinPlus className="h-4 w-4" />, '新增標記'],
   [<Plane className="h-4 w-4" />, '飛行路線與旅行紀錄'],
+  [<Hand className="h-4 w-4" />, '手勢模式：用鏡頭辨識手勢轉動地球、播放航線'],
   [<Maximize className="h-4 w-4" />, '全螢幕'],
 ];
 
@@ -235,6 +239,9 @@ export function ControlPanel(p: Props) {
           </Btn>
           <Btn label="飛行路線" onClick={() => p.onFlights(!p.flightsOpen)} pressed={p.flightsOpen}>
             <Plane className="h-5 w-5" />
+          </Btn>
+          <Btn label={p.gestures ? '關閉手勢模式' : '手勢模式（使用鏡頭）'} onClick={() => p.onGestures(!p.gestures)} pressed={p.gestures}>
+            <Hand className="h-5 w-5" />
           </Btn>
           <Btn label={p.fullscreen ? '離開全螢幕' : '全螢幕'} onClick={p.onFullscreen}>
             {p.fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}

@@ -42,6 +42,7 @@ npm run dev
 | 航空公司 logo | `https://pics.avs.io/200/70/<IATA兩碼>.png` | 只送出航空公司代碼 |
 | 護照地圖輪廓 | Natural Earth 1:110m 陸地（world-atlas） | 公共領域；`public/land-110m.json` |
 | 護照國旗 | `https://flagcdn.com/w80/<國家代碼>.png` | 只送出國家代碼 |
+| 手勢辨識 | Google MediaPipe `@mediapipe/tasks-vision` 1.3.0（npm，固定版本）＋ Hand Landmarker 模型（float16 v1） | Apache-2.0；wasm 與模型放在本站，不走 CDN（見「手勢模式」） |
 
 `public/*.json` 用 `scripts/` 裡的 Python 腳本從原始資料產生（用法寫在各腳本開頭）。
 
@@ -54,7 +55,7 @@ npm run dev
 | `src/lib/layerDefs.ts` | 底圖清單：街道地圖（Liberty）／經典地圖（Bright）／衛星影像 |
 | `src/lib/tileCache.ts` | `cached://` 圖磚快取、本機儲存狀態 |
 | `src/lib/geocode.ts` | 地點搜尋與反查地名 |
-| `src/components/` | 搜尋列、右側控制列（含圖層選單、工具列說明）、資訊卡（含飛行面板裡的地點小卡）、狀態列、提示訊息（可帶「復原」）、載入畫面、夜景、飛行路線面板、護照匯出 |
+| `src/components/` | 搜尋列、右側控制列（含圖層選單、工具列說明）、資訊卡（含飛行面板裡的地點小卡）、狀態列、提示訊息（可帶「復原」）、載入畫面、夜景、飛行路線面板、護照匯出、手勢模式 |
 | `src/hooks/` | 標記與航線的 LocalStorage、網路狀態、提示訊息 |
 
 夜景、飛行路線、星空的檔案列在各自的段落。
@@ -186,6 +187,26 @@ npm run dev
 - `src/lib/passport.ts`、`src/components/PassportDialog.tsx`：飛行護照的繪製與匯出
 - `src/components/FlightPanel.tsx`：面板（搜尋、My Travel Routes、旅行編輯、航線資訊、播放控制）
 - `scripts/build-airports.py`、`scripts/build-airlines.py`、`scripts/build-land.py`：產生 `public/` 的資料檔
+
+## 手勢模式（用鏡頭的手勢操作）
+
+工具列的 ✋ 按鈕：用前鏡頭辨識手勢，另一種看航線的方式（適合展示、放在桌上邊看邊講）。觸控、滑鼠操作照常可用。
+
+| 手勢 | 動作 |
+|---|---|
+| 🖐️ 張開手掌移動 | 轉動地球（像抓著地球拖） |
+| 👌 捏合（拇指碰食指）後上下移動 | 往上放大、往下縮小 |
+| 🙌 雙手張開，拉開／靠近 | 放大／縮小 |
+| ☝️ 比食指左右揮 | 下一段／上一段航線（鏡頭飛過去） |
+| 👍 比讚維持約 0.6 秒 | 播放（暫停中就繼續；揮到某段後比讚，從那段播到最後） |
+| ✊ 握拳維持約 0.6 秒 | 暫停；握著拳移動手不會轉動地球，可以用來把手移回中間 |
+
+- 左上角有鏡頭預覽（鏡像）、手部骨架與目前辨識到的手勢；同一手勢連續 3 格才算數，手掌位置有平滑與小幅抖動忽略。
+- **隱私**：影像只在裝置上分析，不上傳。MediaPipe 會固定把使用統計（作業系統類型、套件版本、功能名稱、效能數字）送到 Google 的 `odml.pa.googleapis.com`，而且沒有關閉選項；`blockMediapipeTelemetry()` 在載入前包住 `fetch`，只擋這一個網域，記錄器第一次送出失敗就自己停掉（主控台會出現「已擋下 MediaPipe 使用統計」）。
+- **下載與快取**：第一次開啟才下載 wasm（約 15 MB，壓縮後約 4.3 MB）與模型（約 7.8 MB）；service worker 存進 `gesture-<版本>` 快取，之後離線也能用，升級 MediaPipe 版本時自動刪舊的。這些檔案不在預先快取清單裡，不影響平常開 App 的速度。
+- **鏡頭**：關掉手勢模式就停掉鏡頭並釋放辨識器。沒有權限、找不到鏡頭時面板會說明原因。GPU 加速失敗時自動改用 CPU。
+- **升級 MediaPipe**：改 `package.json` 的固定版本前先重新審查（它沒有相依套件、沒有安裝腳本；重點看使用統計的網址與送出方式有沒有變），用 `npm install --ignore-scripts`；版本號會自動帶進 wasm 路徑與快取名稱。模型授權依 Hugging Face 上的官方模型卡為 Apache-2.0，Google 原始 PDF 未確認。
+- 相關檔案：`src/lib/gestures.ts`（手勢判斷、地球操作、擋使用統計）、`src/components/GesturePanel.tsx`（預覽與說明）、`vite.config.ts` 的 `mediapipeAssets()`（把 wasm 從 node_modules 放到 `mediapipe/<版本>/`）、`public/models/hand_landmarker.task`。
 
 ## 星空背景與載入畫面
 
