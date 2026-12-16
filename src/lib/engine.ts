@@ -201,6 +201,10 @@ export class EarthEngine {
       });
       this.attribObserver.observe(attrib);
     }
+    // 手機：版權標示一開始是展開的（夜景時多達 4 行，會把面板往上推）；第一次載入完收成 ⓘ，點了才展開
+    map.once('idle', () => {
+      if (window.innerWidth < 640) container.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+    });
 
     const stopRotate = (e: { originalEvent?: Event }) => {
       if (this.autoRotate && e.originalEvent) {

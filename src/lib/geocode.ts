@@ -97,7 +97,7 @@ interface PhotonFeature {
 
 async function searchNominatim(q: string, signal?: AbortSignal): Promise<GeoResult[]> {
   await nominatimSlot(signal);
-  const url = `${URLS.nominatim}/search?format=jsonv2&limit=6&accept-language=${LANG}&q=${encodeURIComponent(q)}`;
+  const url = `${URLS.nominatim}/search?format=jsonv2&limit=10&dedupe=1&accept-language=${LANG}&q=${encodeURIComponent(q)}`;
   const items = await fetchJson<NominatimItem[]>(url, signal);
   return items.map((it) => {
     const bb = it.boundingbox?.map(Number);
@@ -113,8 +113,8 @@ async function searchNominatim(q: string, signal?: AbortSignal): Promise<GeoResu
   });
 }
 
-async function searchPhoton(q: string, signal?: AbortSignal): Promise<GeoResult[]> {
-  const url = `${URLS.photon}/api/?limit=6&q=${encodeURIComponent(q)}`;
+async function searchPhoton(q: string, signal?: AbortSignal, placesOnly = false): Promise<GeoResult[]> {
+  const url = `${URLS.photon}/api/?limit=6&q=${encodeURIComponent(q)}${placesOnly ? '&osm_tag=place' : ''}`;
   const data = await fetchJson<{ features: PhotonFeature[] }>(url, signal);
   return data.features.map((f, i) => {
     const p = f.properties;
@@ -131,11 +131,46 @@ async function searchPhoton(q: string, signal?: AbortSignal): Promise<GeoResult[
   });
 }
 
+/** 行政區、城市層級（搜尋同名時優先：搜「京都」先到京都市，不是京都車站） */
+const SETTLEMENT = new Set(['country', 'state', 'province', 'region', 'city', 'town', 'municipality', 'county', 'village', 'city_district', 'island', 'archipelago']);
+
+const nearKm = (a: GeoResult, b: GeoResult) => {
+  const dLat = (a.lat - b.lat) * 111;
+  const dLon = (a.lon - b.lon) * 111 * Math.cos((a.lat * Math.PI) / 180);
+  return Math.hypot(dLat, dLon);
+};
+
+/**
+ * 合併結果：
+ * 1. 名稱以查詢字開頭的城市／行政區排最前（Nominatim 有時只回傳同名車站，另用 Photon 補城市候選）。
+ * 2. 同類、相距 1 km 內的重複項目（同一個車站的多個入口、中英文名各一筆）只留一筆。
+ */
+function mergeResults(q: string, main: GeoResult[], places: GeoResult[]): GeoResult[] {
+  const norm = (s: string) => s.toLowerCase().replace(/[臺]/g, '台').replace(/\s+/g, '');
+  const qq = norm(q);
+  const matches = (r: GeoResult) => norm(r.name).startsWith(qq) || norm(r.name.split('/')[0]).startsWith(qq);
+  const isPlace = (r: GeoResult) => SETTLEMENT.has(r.kind ?? '');
+  const ordered = [
+    ...main.filter((r) => isPlace(r) && matches(r)),
+    ...places.filter((r) => isPlace(r) && matches(r)).slice(0, 2),
+    ...main.filter((r) => !(isPlace(r) && matches(r))),
+  ];
+  const out: GeoResult[] = [];
+  for (const r of ordered) {
+    const dup = out.some((o) => (o.kind === r.kind || norm(o.name) === norm(r.name)) && nearKm(o, r) < 1);
+    if (!dup) out.push(r);
+  }
+  return out.slice(0, 6);
+}
+
 export async function searchPlaces(q: string, signal?: AbortSignal): Promise<GeoResult[]> {
   const coord = parseCoordinates(q);
   if (coord) return [coord];
+  // 城市候選（Photon，只取地名類）與主要搜尋同時進行；城市候選失敗不影響主要結果
+  const places = searchPhoton(q, signal, true).catch(() => [] as GeoResult[]);
   try {
-    return await searchNominatim(q, signal);
+    const main = await searchNominatim(q, signal);
+    return mergeResults(q, main, await places);
   } catch (e) {
     if (isAbort(e)) throw e;
     try {

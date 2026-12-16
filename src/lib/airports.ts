@@ -3,7 +3,7 @@
  * public/airports.json 由 scripts/build-airports.py 產生，只收有 IATA 三碼的機場，約 5,300 筆。
  * 第一次打開飛行路線功能時才下載（gzip 後約 150 KB），之後 service worker 會快取。
  */
-import { ZH_AIRPORT_ALIASES } from './zhAirportNames';
+import { EN_AIRPORT_ALIASES, ZH_AIRPORT_ALIASES } from './zhAirportNames';
 
 export interface Airport {
   iata: string;
@@ -82,7 +82,7 @@ export function searchAirports(all: Map<string, Airport>, query: string, limit =
     if (v > (scores.get(code) ?? 0)) scores.set(code, v);
   };
 
-  for (const [zh, codes] of ZH_AIRPORT_ALIASES) {
+  for (const [zh, codes] of [...ZH_AIRPORT_ALIASES, ...EN_AIRPORT_ALIASES]) {
     const z = norm(zh);
     const exact = z === q;
     if (exact || z.startsWith(q) || (q.length >= 2 && z.includes(q))) {
@@ -115,7 +115,39 @@ export function searchAirports(all: Map<string, Airport>, query: string, limit =
     .map(([c]) => all.get(c)!);
 }
 
-/** 從「TPE MNL BNE TPE」或「TPE → MNL → BNE」這類文字取出 IATA 三碼 */
-export function parseItinerary(text: string): string[] {
-  return (text.toUpperCase().match(/\b[A-Z]{3}\b/g) ?? []).filter(Boolean);
+/** 單一名稱 → 機場：IATA 三碼、或中英文城市別名（取主要機場） */
+export function resolveAirport(all: Map<string, Airport>, token: string): Airport | null {
+  const t = token.trim();
+  if (/^[A-Za-z]{3}$/.test(t) && all.has(t.toUpperCase())) return all.get(t.toUpperCase())!;
+  const n = norm(t);
+  for (const [name, codes] of [...ZH_AIRPORT_ALIASES, ...EN_AIRPORT_ALIASES]) {
+    if (norm(name) === n) {
+      const a = codes.map((c) => all.get(c)).find(Boolean);
+      if (a) return a;
+    }
+  }
+  // 再比對 OurAirports 的城市名（英文，例如 Brisbane、Manila），同名取最大的機場
+  let best: Airport | null = null;
+  for (const a of all.values()) {
+    if (norm(shortCity(a)) === n && (!best || a.rank > best.rank)) best = a;
+  }
+  return best;
+}
+
+/**
+ * 快速輸入整段行程：「TPE MNL BNE TPE」「台北 → 馬尼拉 → 布里斯本」「Tokyo, Taipei」都可以。
+ * 有箭頭、逗號或「-」就依它們切開（英文城市名可以有空白，例如 New York），否則依空白切。
+ * 城市名取主要機場（台北 → TPE）；回傳找不到的名稱，讓畫面提示。
+ */
+export function parseItinerary(all: Map<string, Airport>, text: string): { codes: string[]; unknown: string[] } {
+  const t = text.trim();
+  const parts = /[→>,，、\-]/.test(t) ? t.split(/\s*(?:→|->|>|,|，|、|-)\s*/) : t.split(/\s+/);
+  const codes: string[] = [];
+  const unknown: string[] = [];
+  for (const p of parts.map((x) => x.trim()).filter(Boolean)) {
+    const a = resolveAirport(all, p);
+    if (a) codes.push(a.iata);
+    else unknown.push(p);
+  }
+  return { codes, unknown };
 }

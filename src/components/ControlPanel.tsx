@@ -13,7 +13,7 @@ import {
   RotateCw,
   Tags,
 } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { storageStatus } from '../lib/tileCache';
 import { MARKER_COLORS } from '../lib/config';
 import { availableBaseLayers, type BaseLayerId } from '../lib/layerDefs';
@@ -46,6 +46,10 @@ interface Props {
   onMarkerColor: (hex: string) => void;
   flightsOpen: boolean;
   onFlights: (open: boolean) => void;
+  /** 手機上開著飛行路線面板：工具列只留指北針與最後一組，讓面板有空間 */
+  compact?: boolean;
+  /** 地點／標記資訊卡開著：收起標記顏色選單，避免疊在卡片上 */
+  cardOpen?: boolean;
 }
 
 function Btn({
@@ -95,9 +99,43 @@ function StorageInfo() {
 export function ControlPanel(p: Props) {
   const [menu, setMenu] = useState<'layers' | 'marker' | null>(null);
   const tilted = p.pitch > -70;
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // 手機上把工具列底端位置告訴飛行路線面板，面板最高只長到工具列下方
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const root = document.documentElement.style;
+    const update = () => root.setProperty('--tool-b', `${Math.round(el.getBoundingClientRect().bottom)}px`);
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener('resize', update);
+    update();
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, []);
+
+  // 點選單以外的地方或按 Esc 關閉圖層選單
+  useEffect(() => {
+    if (menu !== 'layers') return;
+    const onDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(null);
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+
+  const hideOnPhone = p.compact ? 'max-sm:hidden' : '';
 
   return (
-    <div className="absolute top-3 right-3 z-30 flex flex-col items-end gap-2 sm:top-1/2 sm:right-4 sm:-translate-y-1/2">
+    <div ref={rootRef} className="absolute top-3 right-3 z-30 flex flex-col items-end gap-2 sm:top-1/2 sm:right-4 sm:-translate-y-1/2">
       {/* 指北針：顯示方位，點擊回正北 */}
       <button
         onClick={p.onResetNorth}
@@ -112,12 +150,12 @@ export function ControlPanel(p: Props) {
         </svg>
       </button>
 
-      <div className="glass flex flex-col gap-0.5 rounded-2xl p-1">
+      <div className={`glass flex flex-col gap-0.5 rounded-2xl p-1 ${hideOnPhone}`}>
         <Btn label="放大" onClick={p.onZoomIn}><Plus className="h-5 w-5" /></Btn>
         <Btn label="縮小" onClick={p.onZoomOut}><Minus className="h-5 w-5" /></Btn>
       </div>
 
-      <div className="glass flex flex-col gap-0.5 rounded-2xl p-1">
+      <div className={`glass flex flex-col gap-0.5 rounded-2xl p-1 ${hideOnPhone}`}>
         <Btn label="返回全球視角" onClick={p.onHome}><Home className="h-5 w-5" /></Btn>
         <Btn label="我的位置" onClick={p.onLocate}><LocateFixed className="h-5 w-5" /></Btn>
         <Btn label={tilted ? '切換為俯視' : '切換為 3D 傾斜視角'} onClick={p.onToggleTilt} pressed={tilted}>
@@ -185,7 +223,7 @@ export function ControlPanel(p: Props) {
           </div>
         )}
 
-        {menu === 'marker' && p.addMode && (
+        {menu === 'marker' && p.addMode && !p.cardOpen && (
           <div className="glass absolute top-0 right-full mr-2 w-56 rounded-2xl p-3 text-slate-100">
             <p className="text-sm">點擊地球放置標記</p>
             <p className="mt-0.5 text-[11px] text-slate-400">選擇標記顏色</p>

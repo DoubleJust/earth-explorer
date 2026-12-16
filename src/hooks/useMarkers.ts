@@ -39,5 +39,14 @@ export function useMarkers() {
     setMarkers((list) => list.filter((m) => m.id !== id));
   }, []);
 
-  return { markers, add, update, remove };
+  /** 備份還原：同一個 id 以備份為準，其他保留 */
+  const importMarkers = useCallback((incoming: Marker[]) => {
+    setMarkers((list) => {
+      const m = new Map(list.map((x) => [x.id, x]));
+      for (const x of incoming) if (typeof x?.id === 'string' && Number.isFinite(x.lat) && Number.isFinite(x.lon)) m.set(x.id, x);
+      return [...m.values()];
+    });
+  }, []);
+
+  return { markers, add, update, remove, importMarkers };
 }

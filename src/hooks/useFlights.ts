@@ -70,10 +70,21 @@ export function useFlights() {
   }, [data]);
 
   const addRoute = useCallback((from: string, to: string) => {
+    const id = newId();
     setData((d) => ({
       ...d,
-      routes: [...d.routes, { id: newId(), from, to, color: ROUTE_COLORS[d.routes.length % ROUTE_COLORS.length] }],
+      routes: [...d.routes, { id, from, to, color: ROUTE_COLORS[d.routes.length % ROUTE_COLORS.length] }],
     }));
+    return id;
+  }, []);
+  /** 復原刪除：放回原來的位置 */
+  const restoreRoute = useCallback((route: QuickRoute, index: number) => {
+    setData((d) => {
+      if (d.routes.some((r) => r.id === route.id)) return d;
+      const routes = [...d.routes];
+      routes.splice(Math.min(index, routes.length), 0, route);
+      return { ...d, routes };
+    });
   }, []);
   const removeRoute = useCallback((id: string) => setData((d) => ({ ...d, routes: d.routes.filter((r) => r.id !== id) })), []);
   const toggleRoute = useCallback(
@@ -116,7 +127,7 @@ export function useFlights() {
     });
   }, []);
 
-  return { data, importData, routes: data.routes, trips: data.trips, addRoute, removeRoute, toggleRoute, clearRoutes, saveTrip, removeTrip, toggleTrip, toggleLeg };
+  return { data, importData, restoreRoute, routes: data.routes, trips: data.trips, addRoute, removeRoute, toggleRoute, clearRoutes, saveTrip, removeTrip, toggleTrip, toggleLeg };
 }
 
 export type FlightsApi = ReturnType<typeof useFlights>;

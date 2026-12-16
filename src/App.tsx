@@ -53,7 +53,15 @@ export default function App() {
 
   const online = useOnlineStatus();
   const { toasts, push, dismiss } = useToasts();
-  const { markers, add, update, remove } = useMarkers();
+  const { markers, add, update, remove, importMarkers } = useMarkers();
+  // 手機寬度（< 640 px）：面板互相讓位
+  const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 639px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 639px)');
+    const on = () => setPhone(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
 
   // 給地圖事件回呼讀取最新狀態，避免事件物件一直重建
   const state = useRef({ addMode, markerColor, markers, online });
@@ -334,9 +342,11 @@ export default function App() {
             onTerrain={setTerrain}
             onAddMode={(v) => {
               setAddMode(v);
-              if (v) push('新增標記模式：點擊地球任一處放置標記');
+              // 提示只用畫面上的提示條，不另外跳訊息（以前同一句話會出現三次）
             }}
             onMarkerColor={setMarkerColor}
+            compact={phone && flightsOpen}
+            cardOpen={selection !== null}
             flightsOpen={flightsOpen}
             onFlights={(v) => {
               setFlightsOpen(v);
@@ -364,6 +374,9 @@ export default function App() {
               play={playState}
               // 地點／標記資訊卡跟面板在同一個位置：資訊卡開著時先把面板藏起來
               hidden={selection !== null}
+              notify={push}
+              markers={markers}
+              importMarkers={importMarkers}
               onClose={() => {
                 setFlightsOpen(false);
                 setFlightSel(null);
@@ -409,10 +422,10 @@ export default function App() {
           <StatusBar cursor={cursor} camera={camera} online={online} loadingTiles={pending} />
 
           <DayNightToggle night={night} onChange={setNight} />
-          {night && <NightPanel engine={engine} />}
+          {night && <NightPanel engine={engine} compact={phone && flightsOpen} />}
 
           {addMode && (
-            <div className="pointer-events-none absolute top-16 left-1/2 z-20 -translate-x-1/2 rounded-full bg-cyan-400 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg sm:top-auto sm:bottom-20">
+            <div className="pointer-events-none absolute bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1rem)] left-1/2 z-20 -translate-x-1/2 rounded-full bg-cyan-400 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg sm:bottom-20">
               點擊地球放置標記
             </div>
           )}

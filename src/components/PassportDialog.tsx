@@ -110,7 +110,7 @@ export function PassportDialog({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3">
       <div
         className="glass flex max-h-full w-full max-w-[760px] flex-col overflow-y-auto rounded-2xl sm:overflow-hidden text-slate-100 sm:flex-row"
         onClick={(e) => e.stopPropagation()}

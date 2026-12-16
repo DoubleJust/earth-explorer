@@ -9,6 +9,7 @@
 OpenFlights 的航空公司資料多年沒更新，有些 IATA 代碼後來被新航空公司使用（例如 JX 現在是星宇航空），
 所以下面 OVERRIDES 手動補上目前在營運、代碼已變更或缺漏的航空公司；它們優先於 OpenFlights。
 輸出格式：{ "BR": ["EVA Air", "EVA"], ... }（IATA 兩碼 → [名稱, ICAO 三碼]）
+只收有 ICAO 三碼且名稱正常的航空公司（OVERRIDES 一律收）。
 """
 import csv
 import json
@@ -71,6 +72,10 @@ def main(src: str, dst: str) -> None:
                 continue
             name, icao = r[1].strip(), r[4].strip()
             icao = icao if len(icao) == 3 and icao.isalpha() else ''
+            # 沒有 ICAO 代碼、名稱太短或就是代碼本身（例如 "ZZ": "Zz"）的多半是無效或測試資料，略過；
+            # 否則亂打的航班編號會被認成某家航空公司
+            if not icao or len(name) < 3 or name.upper() == iata or name.upper() == icao:
+                continue
             old = out.get(iata)
             if old and active == 'Y' and old[2] == 'Y' and 'cargo' in name.lower():
                 continue
