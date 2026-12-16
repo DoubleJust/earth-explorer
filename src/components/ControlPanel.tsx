@@ -81,6 +81,40 @@ function Toggle({ label, checked, onChange, icon }: { label: string; checked: bo
   );
 }
 
+const HELP_KEY = 'earth-explorer.toolbar-help';
+const HELP_ITEMS: [ReactNode, string][] = [
+  [<span className="text-[10px] font-bold text-red-400">N</span>, '指北針：點一下回到正北'],
+  [<Plus className="h-4 w-4" />, '放大／縮小（也可以雙指縮放）'],
+  [<Home className="h-4 w-4" />, '回到全球視角'],
+  [<LocateFixed className="h-4 w-4" />, '我的位置'],
+  [<span className="text-[11px] font-bold">3D</span>, '3D 傾斜視角（亮起代表開啟）'],
+  [<RotateCw className="h-4 w-4" />, '自動旋轉地球'],
+  [<Layers className="h-4 w-4" />, '圖層：底圖、地名、3D 地形'],
+  [<MapPinPlus className="h-4 w-4" />, '新增標記'],
+  [<Plane className="h-4 w-4" />, '飛行路線與旅行紀錄'],
+  [<Maximize className="h-4 w-4" />, '全螢幕'],
+];
+
+/** 工具列說明：觸控裝置第一次開啟時顯示一次（沒有滑鼠移過去的提示），圖層選單裡可以再打開 */
+function ToolbarHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="glass absolute top-0 right-full mr-2 w-60 rounded-2xl p-3 text-slate-100" role="dialog" aria-label="工具列說明">
+      <p className="mb-2 text-sm font-semibold">工具列說明</p>
+      <ul className="space-y-1.5">
+        {HELP_ITEMS.map(([icon, text]) => (
+          <li key={text} className="flex items-center gap-2 text-xs text-slate-200">
+            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-white/10">{icon}</span>
+            {text}
+          </li>
+        ))}
+      </ul>
+      <button onClick={onClose} className="mt-3 w-full rounded-lg bg-cyan-400 py-2 text-sm font-semibold text-slate-900 hover:bg-cyan-300">
+        知道了
+      </button>
+    </div>
+  );
+}
+
 /** 本機快取狀態：圖磚數量、占用空間、是否為持續保存 */
 function StorageInfo() {
   const [info, setInfo] = useState<Awaited<ReturnType<typeof storageStatus>> | null>(null);
@@ -89,7 +123,7 @@ function StorageInfo() {
   }, []);
   if (!info) return null;
   return (
-    <p className="px-2 text-[10px] text-slate-600">
+    <p className="px-2 text-xs text-slate-300">
       本機快取 {info.tiles.toLocaleString()} 張圖磚・{info.mb} MB・{info.persisted ? '持續保存' : '瀏覽器可能自動清除'}
     </p>
   );
@@ -133,9 +167,25 @@ export function ControlPanel(p: Props) {
   }, [menu]);
 
   const hideOnPhone = p.compact ? 'max-sm:hidden' : '';
+  const [help, setHelp] = useState(() => {
+    try {
+      return window.matchMedia('(pointer: coarse)').matches && localStorage.getItem(HELP_KEY) !== 'done';
+    } catch {
+      return false;
+    }
+  });
+  const closeHelp = () => {
+    setHelp(false);
+    try {
+      localStorage.setItem(HELP_KEY, 'done');
+    } catch {
+      /* 略過 */
+    }
+  };
 
   return (
     <div ref={rootRef} className="absolute top-3 right-3 z-30 flex flex-col items-end gap-2 sm:top-1/2 sm:right-4 sm:-translate-y-1/2">
+      {help && !p.compact && <ToolbarHelp onClose={closeHelp} />}
       {/* 指北針：顯示方位，點擊回正北 */}
       <button
         onClick={p.onResetNorth}
@@ -158,8 +208,9 @@ export function ControlPanel(p: Props) {
       <div className={`glass flex flex-col gap-0.5 rounded-2xl p-1 ${hideOnPhone}`}>
         <Btn label="返回全球視角" onClick={p.onHome}><Home className="h-5 w-5" /></Btn>
         <Btn label="我的位置" onClick={p.onLocate}><LocateFixed className="h-5 w-5" /></Btn>
-        <Btn label={tilted ? '切換為俯視' : '切換為 3D 傾斜視角'} onClick={p.onToggleTilt} pressed={tilted}>
-          <span className="text-[11px] font-bold">{tilted ? '2D' : '3D'}</span>
+        {/* 固定顯示「3D」，亮起代表目前是 3D 傾斜視角；再按一次回到俯視 */}
+        <Btn label={tilted ? '3D 傾斜視角（開）：按一下回到俯視' : '3D 傾斜視角（關）'} onClick={p.onToggleTilt} pressed={tilted}>
+          <span className="text-xs font-bold">3D</span>
         </Btn>
         <Btn label="自動旋轉" onClick={() => p.onAutoRotate(!p.autoRotate)} pressed={p.autoRotate}>
           <RotateCw className="h-5 w-5" />
@@ -192,9 +243,9 @@ export function ControlPanel(p: Props) {
 
         {menu === 'layers' && (
           <div className="glass absolute top-0 right-full mr-2 max-h-[calc(100dvh-6rem)] w-60 overflow-y-auto rounded-2xl p-2 text-slate-100 sm:top-auto sm:bottom-0">
-            <p className="px-2 pt-1 pb-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">底圖</p>
+            <p className="px-2 pt-1 pb-1.5 text-xs font-semibold tracking-wider text-slate-300 uppercase">底圖</p>
             {p.night && (
-              <p className="mx-2 mb-1.5 rounded-lg bg-indigo-400/15 px-2 py-1 text-[11px] text-indigo-200">
+              <p className="mx-2 mb-1.5 rounded-lg bg-indigo-400/15 px-2 py-1 text-xs text-indigo-200">
                 夜景模式中，白天那一側固定顯示衛星影像；切回白天會恢復這裡選的底圖。
               </p>
             )}
@@ -207,26 +258,35 @@ export function ControlPanel(p: Props) {
                 }`}
               >
                 <span className="text-sm">{l.name}</span>
-                <span className="text-[11px] text-slate-400">{l.hint}</span>
+                <span className="text-xs text-slate-300">{l.hint}</span>
               </button>
             ))}
             <div className="my-2 h-px bg-white/10" />
             {p.labelsAllowed && (
-              <Toggle label="國界與地名" checked={p.labels} onChange={p.onLabels} icon={<Tags className="h-4 w-4 text-slate-400" />} />
+              <Toggle label="國界與地名" checked={p.labels} onChange={p.onLabels} icon={<Tags className="h-4 w-4 text-slate-300" />} />
             )}
-            <Toggle label="3D 地形" checked={p.terrain} onChange={p.onTerrain} icon={<Mountain className="h-4 w-4 text-slate-400" />} />
-            <p className="flex items-center gap-1.5 px-2 pt-2 text-[11px] text-slate-500">
+            <Toggle label="3D 地形" checked={p.terrain} onChange={p.onTerrain} icon={<Mountain className="h-4 w-4 text-slate-300" />} />
+            <p className="flex items-center gap-1.5 px-2 pt-2 text-xs text-slate-300">
               <Globe2 className="h-3 w-3" /> 右鍵拖曳或 Ctrl+左鍵 調整視角
             </p>
-            <p className="px-2 pt-1 text-[10px] text-slate-600">版本 {__APP_VERSION__}</p>
+            <p className="px-2 pt-1 text-xs text-slate-300">版本 {__APP_VERSION__}</p>
             <StorageInfo />
+            <button
+              onClick={() => {
+                setMenu(null);
+                setHelp(true);
+              }}
+              className="px-2 pt-1 text-xs text-cyan-300 underline-offset-2 hover:underline"
+            >
+              顯示工具列說明
+            </button>
           </div>
         )}
 
         {menu === 'marker' && p.addMode && !p.cardOpen && (
           <div className="glass absolute top-0 right-full mr-2 w-56 rounded-2xl p-3 text-slate-100">
             <p className="text-sm">點擊地球放置標記</p>
-            <p className="mt-0.5 text-[11px] text-slate-400">選擇標記顏色</p>
+            <p className="mt-0.5 text-xs text-slate-300">選擇標記顏色</p>
             <div className="mt-2 grid grid-cols-4 gap-2">
               {MARKER_COLORS.map((c) => (
                 <button

@@ -74,7 +74,7 @@ export function SearchBar({ onSelect, online }: Props) {
   return (
     <div ref={boxRef} className="absolute top-3 left-3 z-30 w-[calc(100vw-5.5rem)] max-w-[420px] sm:top-4 sm:left-4">
       <form onSubmit={submit} className="glass flex items-center gap-2 rounded-2xl px-3 py-2.5" role="search">
-        <Search className="h-4 w-4 shrink-0 text-slate-400" />
+        <Search className="h-4 w-4 shrink-0 text-slate-300" />
         <input
           ref={inputRef}
           value={query}
@@ -94,14 +94,14 @@ export function SearchBar({ onSelect, online }: Props) {
             <button
               type="button"
               onClick={() => setOpen(true)}
-              className="shrink-0 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/20"
+              className="shrink-0 rounded-md bg-white/10 px-1.5 py-0.5 text-xs text-slate-300 hover:bg-white/20"
             >
               {results.length} 筆結果
             </button>
           )
         )}
         {!loading && query && (
-            <button type="button" onClick={clear} className="text-slate-400 hover:text-white" aria-label="清除">
+            <button type="button" onClick={clear} className="text-slate-300 hover:text-white" aria-label="清除">
               <X className="h-4 w-4" />
             </button>
         )}
@@ -123,14 +123,14 @@ export function SearchBar({ onSelect, online }: Props) {
                 r.id === activeId ? 'bg-white/5' : ''
               }`}
             >
-              <MapPin className={`mt-0.5 h-4 w-4 shrink-0 ${r.id === activeId ? 'text-cyan-300' : 'text-slate-400'}`} />
+              <MapPin className={`mt-0.5 h-4 w-4 shrink-0 ${r.id === activeId ? 'text-cyan-300' : 'text-slate-300'}`} />
               <span className="min-w-0">
                 <span className="block truncate text-sm text-white">{r.name}</span>
-                <span className="block truncate text-xs text-slate-400">{r.detail}</span>
+                <span className="block truncate text-xs text-slate-300">{r.detail}</span>
               </span>
             </button>
           ))}
-          <p className="px-3 pt-1 pb-0.5 text-[10px] text-slate-500">搜尋：OpenStreetMap Nominatim / Photon</p>
+          <p className="px-3 pt-1 pb-0.5 text-xs text-slate-300">搜尋：OpenStreetMap Nominatim / Photon</p>
         </div>
       )}
     </div>

@@ -6,7 +6,7 @@ import type { EarthEngine } from '../lib/engine';
 export function DayNightToggle({ night, onChange }: { night: boolean; onChange: (night: boolean) => void }) {
   const item = (active: boolean) =>
     `flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
-      active ? 'bg-white/15 text-white shadow-inner' : 'text-slate-400 hover:text-white'
+      active ? 'bg-white/15 text-white shadow-inner' : 'text-slate-300 hover:text-white'
     }`;
   return (
     <div
@@ -109,7 +109,7 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
       >
         <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
         <span className="min-w-0 flex-1 truncate font-mono text-xs">
-          {fmtLocal(simTime)} <span className="text-slate-400">本地</span>
+          {fmtLocal(simTime)} <span className="text-slate-300">本地</span>
         </span>
         <button
           className="flex h-8 w-9 items-center justify-center rounded-lg bg-indigo-400/90 text-slate-900"
@@ -134,9 +134,9 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
         <div>
           <div className="flex items-center gap-1.5 font-mono text-sm">
             <Clock className="h-3.5 w-3.5 text-indigo-300" />
-            {fmtUtc(simTime)} <span className="text-slate-400">UTC</span>
+            {fmtUtc(simTime)} <span className="text-slate-300">UTC</span>
           </div>
-          <div className="mt-0.5 font-mono text-[11px] text-slate-400">本地 {fmtLocal(simTime)}</div>
+          <div className="mt-0.5 font-mono text-xs text-slate-300">本地 {fmtLocal(simTime)}</div>
         </div>
         <select
           value={speed}
@@ -204,7 +204,7 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
         />
         全球燈光（不分晝夜，類似 NASA Earth at Night 合成圖）
       </label>
-      <p className="mt-1 text-[10px] text-slate-500">燈光影像：NASA Black Marble 2016（VIIRS）</p>
+      <p className="mt-1 text-xs text-slate-300">燈光影像：NASA Black Marble 2016（VIIRS）</p>
     </div>
   );
 }

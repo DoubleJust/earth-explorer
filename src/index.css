@@ -21,7 +21,8 @@ body,
 
 /* 半透明玻璃質感 */
 @utility glass {
-  background: rgb(12 18 32 / 0.55);
+  /* 白天地圖比較亮：面板背景不透明一點，字才看得清楚；夜景模式見下方 */
+  background: rgb(12 18 32 / 0.8);
   backdrop-filter: blur(18px) saturate(150%);
   -webkit-backdrop-filter: blur(18px) saturate(150%);
   border: 1px solid rgb(255 255 255 / 0.1);
@@ -36,6 +37,11 @@ body,
   width: 2.5rem;
   height: 2.5rem;
   border-radius: 0.75rem;
+  /* 手機：觸控目標至少 44 px */
+  @media (pointer: coarse) {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
   color: rgb(229 231 235);
   transition: background-color 150ms, color 150ms;
   &:hover {
@@ -130,4 +136,9 @@ body,
   50% {
     transform: translateY(-6px) scale(1.015);
   }
+}
+
+/* 夜景模式背景本來就暗，面板維持比較透明 */
+.night-ui .glass {
+  background: rgb(12 18 32 / 0.55);
 }

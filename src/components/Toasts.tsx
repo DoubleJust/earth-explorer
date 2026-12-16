@@ -22,7 +22,7 @@ export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id:
                 {t.action.label}
               </button>
             )}
-            <button onClick={() => onDismiss(t.id)} className="text-slate-400 hover:text-white" aria-label="關閉">
+            <button onClick={() => onDismiss(t.id)} className="text-slate-300 hover:text-white" aria-label="關閉">
               <X className="h-4 w-4" />
             </button>
           </div>

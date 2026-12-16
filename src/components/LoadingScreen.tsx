@@ -37,7 +37,7 @@ export function LoadingScreen({ visible, error }: Props) {
           {error ? (
             <p className="mt-2 text-sm leading-relaxed text-red-300">{error}</p>
           ) : (
-            <p className="mt-2 text-sm text-slate-400">
+            <p className="mt-2 text-sm text-slate-300">
               正在載入地圖…
             </p>
           )}

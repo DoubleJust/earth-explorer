@@ -21,7 +21,8 @@ export function useMarkers() {
     try {
       localStorage.setItem(KEY, JSON.stringify(markers));
     } catch {
-      /* 隱私模式或空間不足時略過 */
+      // 空間不足或私密瀏覽：通知畫面提示使用者先備份（App 監聽這個事件）
+      window.dispatchEvent(new Event('earth-explorer:storage-error'));
     }
   }, [markers]);
 

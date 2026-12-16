@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ControlPanel } from './components/ControlPanel';
 import { GlobeView } from './components/GlobeView';
-import { MarkerCard, PlaceCard, type PlaceInfo } from './components/InfoCard';
+import { MarkerCard, PlaceCard, PlaceStrip, type PlaceInfo } from './components/InfoCard';
 import { DayNightToggle, NightPanel } from './components/NightMode';
 import { FlightPanel } from './components/FlightPanel';
 import { LoadingScreen } from './components/LoadingScreen';
@@ -154,6 +154,30 @@ export default function App() {
   useEffect(() => {
     engine?.setNightMode(night);
   }, [engine, night]);
+  useEffect(() => {
+    document.documentElement.classList.toggle('night-ui', night);
+  }, [night]);
+  // 航線／標記寫入瀏覽器失敗：提示一次（30 秒內不重複）
+  useEffect(() => {
+    let last = 0;
+    const on = () => {
+      if (Date.now() - last < 30_000) return;
+      last = Date.now();
+      push('無法儲存到這台裝置（可能是空間不足或私密瀏覽），重新整理後資料可能會不見，請先到飛行路線 → My Travel Routes 按「備份」', 'error');
+    };
+    window.addEventListener('earth-explorer:storage-error', on);
+    return () => window.removeEventListener('earth-explorer:storage-error', on);
+  }, [push]);
+  // Esc 關閉地點／標記資訊卡（正在輸入文字時不攔截）
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.target instanceof Element && e.target.closest('input, textarea, select, [role=dialog]')) return;
+      setSelection((s) => (s ? null : s));
+    };
+    document.addEventListener('keydown', on);
+    return () => document.removeEventListener('keydown', on);
+  }, []);
   // 街道類底圖自帶地名，避免與標籤層重複（夜景模式用衛星影像，地名可開關）
   const labelsAllowed = night || !layerHasOwnLabels(baseLayer);
   useEffect(() => {
@@ -306,6 +330,23 @@ export default function App() {
 
   const selectedMarker = selectedMarkerId ? markers.find((m) => m.id === selectedMarkerId) : undefined;
 
+  // 飛行路線面板開著時，點地圖的地點資訊顯示在面板頂端（面板不收起）；按「詳細」才開完整地點卡
+  const [placeFull, setPlaceFull] = useState(false);
+  const placeKey = selection?.kind === 'place' ? `${selection.info.point.lat},${selection.info.point.lon}` : '';
+  useEffect(() => setPlaceFull(false), [placeKey]);
+  const placeInPanel = flightsOpen && selection?.kind === 'place' && !placeFull;
+  const addMarkerFromPlace = (info: PlaceInfo) => {
+    const m = add({
+      name: info.name || `標記 ${markers.length + 1}`,
+      lat: info.point.lat,
+      lon: info.point.lon,
+      height: info.point.height,
+      color: markerColor,
+    });
+    setSelection({ kind: 'marker', id: m.id });
+    push('已新增標記', 'success');
+  };
+
   return (
     <div className="relative h-full w-full select-none">
       <GlobeView events={events} onReady={setEngine} onFatal={setFatal} />
@@ -373,7 +414,17 @@ export default function App() {
               }}
               play={playState}
               // 地點／標記資訊卡跟面板在同一個位置：資訊卡開著時先把面板藏起來
-              hidden={selection !== null}
+              hidden={selection !== null && !placeInPanel}
+              placeStrip={
+                placeInPanel && selection?.kind === 'place' ? (
+                  <PlaceStrip
+                    info={selection.info}
+                    onClose={() => setSelection(null)}
+                    onAddMarker={() => addMarkerFromPlace(selection.info)}
+                    onExpand={() => setPlaceFull(true)}
+                  />
+                ) : undefined
+              }
               notify={push}
               markers={markers}
               importMarkers={importMarkers}
@@ -384,24 +435,13 @@ export default function App() {
             />
           )}
 
-          {selection?.kind === 'place' && (
+          {selection?.kind === 'place' && !placeInPanel && (
             <PlaceCard
               info={selection.info}
               onClose={() => setSelection(null)}
               onCopy={copy}
               onFly={() => engine.flyToPoint(selection.info.point.lat, selection.info.point.lon, 2500, -45)}
-              onAddMarker={() => {
-                const { point, name } = selection.info;
-                const m = add({
-                  name: name || `標記 ${markers.length + 1}`,
-                  lat: point.lat,
-                  lon: point.lon,
-                  height: point.height,
-                  color: markerColor,
-                });
-                setSelection({ kind: 'marker', id: m.id });
-                push('已新增標記', 'success');
-              }}
+              onAddMarker={() => addMarkerFromPlace(selection.info)}
             />
           )}
 

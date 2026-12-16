@@ -30,6 +30,41 @@ export function PassportDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  // 開啟時把焦點移進對話框、Tab 只在對話框裡循環、Esc 關閉；關閉後焦點回到原來的按鈕
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const box = dialogRef.current;
+    (box?.querySelector<HTMLElement>('input:not([type=file])') ?? box?.querySelector<HTMLElement>('button'))?.focus();
+    const on = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !box) return;
+      const items = [...box.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([type=file]), select, [tabindex]:not([tabindex="-1"])')];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', on);
+    return () => {
+      document.removeEventListener('keydown', on);
+      prev?.focus?.();
+    };
+    // 只在開啟時執行一次（onClose 每次重繪都是新函式，不能放進依賴，否則打字時焦點會被搶走）
+  }, []);
 
   useEffect(() => {
     try {
@@ -115,6 +150,8 @@ export function PassportDialog({
         className="glass flex max-h-full w-full max-w-[760px] flex-col overflow-y-auto rounded-2xl sm:overflow-hidden text-slate-100 sm:flex-row"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
+        aria-modal="true"
+        ref={dialogRef}
         aria-label="匯出飛行護照"
       >
         <div className="flex flex-col gap-3 p-4 sm:min-h-0 sm:w-[300px] sm:shrink-0 sm:overflow-y-auto">
@@ -126,19 +163,19 @@ export function PassportDialog({
             </button>
           </div>
 
-          <label className="block text-xs text-slate-400">
+          <label className="block text-xs text-slate-300">
             英文名字（印在護照下方）
             <input
               value={name}
               onChange={(e) => setName(e.target.value.replace(/[^A-Za-z\s-]/g, ''))}
               placeholder="DANIEL"
               autoCapitalize="characters"
-              className="mt-1 w-full rounded-lg bg-white/10 px-2.5 py-2 text-sm text-slate-100 uppercase placeholder:text-slate-500 focus:ring-1 focus:ring-cyan-300/60 focus:outline-none"
+              className="mt-1 w-full rounded-lg bg-white/10 px-2.5 py-2 text-sm text-slate-100 uppercase placeholder:text-slate-400 focus:ring-1 focus:ring-cyan-300/60 focus:outline-none"
             />
           </label>
 
           <div>
-            <p className="text-xs text-slate-400">頭像（選填，只用在這張圖，不會儲存）</p>
+            <p className="text-xs text-slate-300">頭像（選填，只用在這張圖，不會儲存）</p>
             <div className="mt-1 flex gap-2">
               <button onClick={() => fileRef.current?.click()} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-white/10 py-1.5 text-xs hover:bg-white/20">
                 <ImagePlus className="h-3.5 w-3.5" /> {photo ? '換照片' : '選照片'}
@@ -153,7 +190,7 @@ export function PassportDialog({
           </div>
 
           <div>
-            <p className="text-xs text-slate-400">要算進去的旅行</p>
+            <p className="text-xs text-slate-300">要算進去的旅行</p>
             <div className="mt-1 max-h-40 space-y-0.5 overflow-y-auto">
               {trips.map((t) => (
                 <label key={t.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-xs hover:bg-white/5">
@@ -172,7 +209,7 @@ export function PassportDialog({
                   />
                   <span className="h-2 w-2 rounded-full" style={{ background: t.color }} />
                   <span className="truncate">{t.name}</span>
-                  <span className="ml-auto shrink-0 text-slate-500">{t.legs.length} 段</span>
+                  <span className="ml-auto shrink-0 text-slate-300">{t.legs.length} 段</span>
                 </label>
               ))}
             </div>
@@ -187,7 +224,7 @@ export function PassportDialog({
           >
             <Download className="h-4 w-4" /> 儲存圖片
           </button>
-          <p className="text-[10px] leading-snug text-slate-500">
+          <p className="text-xs leading-snug text-slate-300">
             圖片在這台裝置上產生，不會上傳。國旗圖片來自 flagcdn.com（只會送出國家代碼）。沒填飛行時間的航段用距離估計，數字前會標「≈」。
           </p>
         </div>
@@ -196,7 +233,7 @@ export function PassportDialog({
           {preview ? (
             <img src={preview.url} alt="飛行護照預覽" className={`max-h-[70vh] w-auto rounded-lg shadow-2xl transition ${busy ? 'opacity-60' : ''}`} />
           ) : (
-            <p className="text-xs text-slate-400">{selected.size ? '產生預覽中…' : '請至少選一趟旅行'}</p>
+            <p className="text-xs text-slate-300">{selected.size ? '產生預覽中…' : '請至少選一趟旅行'}</p>
           )}
           {busy && <Loader2 className="absolute h-6 w-6 animate-spin text-cyan-300" />}
         </div>
