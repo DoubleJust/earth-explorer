@@ -85,6 +85,12 @@ function Toggle({ label, checked, onChange, icon }: { label: string; checked: bo
 }
 
 const HELP_KEY = 'earth-explorer.toolbar-help';
+/**
+ * iPhone 不支援網頁全螢幕（加到主畫面後本來就是全螢幕）：不支援時整個按鈕不顯示，
+ * 免得按下去只跳出「不支援」的提示
+ */
+const CAN_FULLSCREEN = typeof document !== 'undefined' && document.fullscreenEnabled === true;
+
 const HELP_ITEMS: [ReactNode, string][] = [
   [<span className="text-[10px] font-bold text-red-400">N</span>, '指北針：點一下回到正北'],
   [<Plus className="h-4 w-4" />, '放大／縮小（也可以雙指縮放）'],
@@ -96,7 +102,7 @@ const HELP_ITEMS: [ReactNode, string][] = [
   [<MapPinPlus className="h-4 w-4" />, '新增標記'],
   [<Plane className="h-4 w-4" />, '飛行路線與旅行紀錄'],
   [<Hand className="h-4 w-4" />, '手勢模式：用鏡頭辨識手勢轉動地球、播放航線'],
-  [<Maximize className="h-4 w-4" />, '全螢幕'],
+  ...(CAN_FULLSCREEN ? [[<Maximize className="h-4 w-4" />, '全螢幕'] as [ReactNode, string]] : []),
 ];
 
 /** 工具列說明：觸控裝置第一次開啟時顯示一次（沒有滑鼠移過去的提示），圖層選單裡可以再打開 */
@@ -144,7 +150,11 @@ export function ControlPanel(p: Props) {
     const el = rootRef.current;
     if (!el) return;
     const root = document.documentElement.style;
-    const update = () => root.setProperty('--tool-b', `${Math.round(el.getBoundingClientRect().bottom)}px`);
+    const update = () => {
+      root.setProperty('--tool-b', `${Math.round(el.getBoundingClientRect().bottom)}px`);
+      // 夜景面板要知道工具列長到哪裡，重疊時讓開
+      window.dispatchEvent(new Event('earth-explorer:toolbar-resize'));
+    };
     const ro = new ResizeObserver(update);
     ro.observe(el);
     window.addEventListener('resize', update);
@@ -243,9 +253,11 @@ export function ControlPanel(p: Props) {
           <Btn label={p.gestures ? '關閉手勢模式' : '手勢模式（使用鏡頭）'} onClick={() => p.onGestures(!p.gestures)} pressed={p.gestures}>
             <Hand className="h-5 w-5" />
           </Btn>
-          <Btn label={p.fullscreen ? '離開全螢幕' : '全螢幕'} onClick={p.onFullscreen}>
-            {p.fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
-          </Btn>
+          {CAN_FULLSCREEN && (
+            <Btn label={p.fullscreen ? '離開全螢幕' : '全螢幕'} onClick={p.onFullscreen}>
+              {p.fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
+            </Btn>
+          )}
         </div>
 
         {menu === 'layers' && (

@@ -275,10 +275,7 @@ export default function App() {
   const closeGestures = useCallback(() => setGestures(false), []);
 
   const toggleFullscreen = useCallback(() => {
-    if (!document.fullscreenEnabled) {
-      push('此瀏覽器不支援全螢幕（iPhone 可用「加入主畫面」達到類似效果）');
-      return;
-    }
+    // 不支援全螢幕的瀏覽器（iPhone）不會顯示這個按鈕
     if (document.fullscreenElement) void document.exitFullscreen();
     else document.documentElement.requestFullscreen().catch(() => push('無法進入全螢幕', 'error'));
   }, [push]);

@@ -91,6 +91,31 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
     // 收合／展開時換成另一個元素，要重新量
   }, [mini]);
 
+  // 手機上展開的面板若會碰到右側工具列（工具列長、螢幕矮時），面板右邊讓出工具列的寬度
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (mini) return;
+    const check = () => {
+      const el = ref.current;
+      if (!el) return;
+      if (window.innerWidth >= 640) return setNarrow(false);
+      const toolB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tool-b')) || 0;
+      const top = el.getBoundingClientRect().top;
+      // 已經讓開時多留一點距離才恢復全寬，避免高度變化來回切換
+      setNarrow((was) => (was ? toolB > top - 48 : toolB > top - 8));
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    if (ref.current) ro.observe(ref.current);
+    window.addEventListener('resize', check);
+    window.addEventListener('earth-explorer:toolbar-resize', check);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', check);
+      window.removeEventListener('earth-explorer:toolbar-resize', check);
+    };
+  }, [mini]);
+
   const dayStart = Math.floor(simTime / DAY) * DAY;
   const minuteOfDay = Math.floor((simTime - dayStart) / 60_000);
   const shift = (ms: number) => setSimTime((t) => t + ms);
@@ -128,7 +153,7 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
   return (
     <div
       ref={ref}
-      className="glass absolute right-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1rem)] left-3 z-20 rounded-2xl p-3 text-slate-100 sm:right-auto sm:w-[380px] 2xl:bottom-7 2xl:left-1/2 2xl:-translate-x-1/2"
+      className={`glass absolute bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1rem)] left-3 z-20 rounded-2xl p-3 text-slate-100 sm:right-auto ${narrow ? 'right-[4.5rem]' : 'right-3'} sm:w-[380px] 2xl:bottom-7 2xl:left-1/2 2xl:-translate-x-1/2`}
     >
       <div className="flex items-start justify-between gap-2">
         <div>

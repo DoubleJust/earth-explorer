@@ -6,7 +6,7 @@ import { drawHands, GESTURE_LABELS, GestureController, type GestureState } from 
 
 const HELP: [string, string][] = [
   ['🖐️', '張開手掌移動：轉動地球'],
-  ['👌', '捏合後上下移動：放大／縮小'],
+  ['🤌', '張開的手五指靠攏：縮小；靠攏的五指張開：放大'],
   ['🙌', '雙手張開拉開／靠近：放大／縮小'],
   ['☝️', '比食指左右揮：上一段／下一段航線'],
   ['👍', '比讚：播放航線'],
@@ -40,13 +40,15 @@ export function GesturePanel({ engine, segments, play, onClose }: Props) {
       {
         step: (dir) => {
           const l = latest.current;
-          if (!l.segments.length) return;
+          if (!l.segments.length) return null;
           const cur = l.play.currentId ? l.segments.findIndex((s) => s.id === l.play.currentId) : l.focus;
           const next = cur < 0 ? (dir > 0 ? 0 : l.segments.length - 1) : (cur + dir + l.segments.length) % l.segments.length;
           l.focus = next;
           if (l.play.status === 'playing' || l.play.status === 'paused') engine.flights.stop();
           engine.flights.select(l.segments[next].id);
-          engine.flights.flyToSegment(l.segments[next].id);
+          const seg = l.segments[next];
+          engine.flights.flyToSegment(seg.id);
+          return `${seg.from.iata} → ${seg.to.iata}（${next + 1}/${l.segments.length}）`;
         },
         play: () => {
           const l = latest.current;
