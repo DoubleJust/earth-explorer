@@ -471,7 +471,8 @@ export default function App() {
           {gestures && (
             <GesturePanel engine={engine} segments={segments} play={playState} onClose={closeGestures} />
           )}
-          {night && <NightPanel engine={engine} compact={phone && flightsOpen} />}
+          {/* 手機上時間面板預設收成一行（展開會擋住大半個地球），按 ⌃ 展開 */}
+          {night && <NightPanel engine={engine} compact={phone} />}
 
           {addMode && (
             <div className="pointer-events-none absolute bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1rem)] left-1/2 z-20 -translate-x-1/2 rounded-full bg-cyan-400 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg sm:bottom-20">

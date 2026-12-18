@@ -2,13 +2,13 @@ import { Hand, Loader2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { EarthEngine } from '../lib/engine';
 import type { FlightSegment, PlayState } from '../lib/flightManager';
-import { drawHands, GESTURE_LABELS, GestureController, type GestureState } from '../lib/gestures';
+import { drawHands, GESTURE_LABELS, GestureController, nextLegIndex, type GestureState } from '../lib/gestures';
 
 const HELP: [string, string][] = [
   ['🖐️', '張開手掌移動：轉動地球'],
-  ['🤌', '張開的手五指靠攏：縮小；靠攏的五指張開：放大'],
+  ['🤏', '拇指和食指捏合：縮小；捏著再分開：放大'],
   ['🙌', '雙手張開拉開／靠近：放大／縮小'],
-  ['☝️', '比食指左右揮：上一段／下一段航線'],
+  ['☝️', '比食指左右揮：上一段／下一段航線（揮完手停一下再揮下一次）'],
   ['👍', '比讚：播放航線'],
   ['✊', '握拳：暫停（也可以先握拳再移動手，不會轉動地球）'],
 ];
@@ -41,10 +41,9 @@ export function GesturePanel({ engine, segments, play, onClose }: Props) {
         step: (dir) => {
           const l = latest.current;
           if (!l.segments.length) return null;
-          const cur = l.play.currentId ? l.segments.findIndex((s) => s.id === l.play.currentId) : l.focus;
-          const next = cur < 0 ? (dir > 0 ? 0 : l.segments.length - 1) : (cur + dir + l.segments.length) % l.segments.length;
+          const next = nextLegIndex(l.play, l.segments, l.focus, dir);
           l.focus = next;
-          if (l.play.status === 'playing' || l.play.status === 'paused') engine.flights.stop();
+          if (l.play.status !== 'idle') engine.flights.stop();
           engine.flights.select(l.segments[next].id);
           const seg = l.segments[next];
           engine.flights.flyToSegment(seg.id);

@@ -93,7 +93,8 @@ const CAN_FULLSCREEN = typeof document !== 'undefined' && document.fullscreenEna
 
 const HELP_ITEMS: [ReactNode, string][] = [
   [<span className="text-[10px] font-bold text-red-400">N</span>, '指北針：點一下回到正北'],
-  [<Plus className="h-4 w-4" />, '放大／縮小（也可以雙指縮放）'],
+  // 說明只在觸控裝置自動出現；手機沒有放大縮小鈕，用雙指縮放
+  [<Plus className="h-4 w-4" />, '放大／縮小（手機請用雙指縮放）'],
   [<Home className="h-4 w-4" />, '回到全球視角'],
   [<LocateFixed className="h-4 w-4" />, '我的位置'],
   [<span className="text-[11px] font-bold">3D</span>, '3D 傾斜視角（亮起代表開啟）'],
@@ -214,7 +215,8 @@ export function ControlPanel(p: Props) {
         </svg>
       </button>
 
-      <div className={`glass flex flex-col gap-0.5 rounded-2xl p-1 ${hideOnPhone}`}>
+      {/* 手機用雙指縮放，不顯示放大／縮小按鈕 */}
+      <div className="glass flex flex-col gap-0.5 rounded-2xl p-1 max-sm:hidden">
         <Btn label="放大" onClick={p.onZoomIn}><Plus className="h-5 w-5" /></Btn>
         <Btn label="縮小" onClick={p.onZoomOut}><Minus className="h-5 w-5" /></Btn>
       </div>

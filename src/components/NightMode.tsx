@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronUp, ChevronsLeft, ChevronsRight, Clock, Moon, Pause, Play, Rewind, FastForward, Sun } from 'lucide-react';
+import { ChevronDown, ChevronUp, ChevronsLeft, ChevronsRight, Clock, Moon, Pause, Play, Rewind, FastForward, Sun } from 'lucide-react';
 import type { EarthEngine } from '../lib/engine';
 
 /** 右上角：白天／夜景切換 */
@@ -48,7 +48,7 @@ function fmtLocal(ms: number) {
  * 時間只存在這個元件裡，每 0.1 秒更新一次，不會讓整個 App 重繪。
  */
 export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?: boolean }) {
-  // 手機上同時開飛行路線面板時，時間面板收成一行（時間＋播放鍵），按展開才顯示完整面板
+  // 手機上時間面板預設收成一行（時間＋播放鍵），按展開才顯示完整面板
   const [expand, setExpand] = useState(false);
   useEffect(() => {
     if (!compact) setExpand(false);
@@ -94,7 +94,6 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
   // 手機上展開的面板若會碰到右側工具列（工具列長、螢幕矮時），面板右邊讓出工具列的寬度
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
-    if (mini) return;
     const check = () => {
       const el = ref.current;
       if (!el) return;
@@ -130,7 +129,7 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
     return (
       <div
         ref={ref}
-        className="glass absolute right-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1rem)] left-3 z-20 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-slate-100"
+        className={`glass absolute bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1rem)] left-3 z-20 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-slate-100 ${narrow ? 'right-[4.5rem]' : 'right-3'}`}
       >
         <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
         <span className="min-w-0 flex-1 truncate font-mono text-xs">
@@ -163,6 +162,7 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
           </div>
           <div className="mt-0.5 font-mono text-xs text-slate-300">本地 {fmtLocal(simTime)}</div>
         </div>
+        <div className="flex items-center gap-1">
         <select
           value={speed}
           onChange={(e) => setSpeed(Number(e.target.value))}
@@ -175,6 +175,12 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
             </option>
           ))}
         </select>
+        {compact && (
+          <button className={btn} onClick={() => setExpand(false)} aria-label="收合時間面板" title="收合時間面板">
+            <ChevronDown className="h-4 w-4" />
+          </button>
+        )}
+        </div>
       </div>
 
       <input

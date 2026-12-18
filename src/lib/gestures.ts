@@ -34,12 +34,12 @@ export function blockMediapipeTelemetry() {
   };
 }
 
-export type GestureName = 'none' | 'palm' | 'bunch' | 'fist' | 'point' | 'thumbsUp' | 'twoHands';
+export type GestureName = 'none' | 'palm' | 'pinch' | 'fist' | 'point' | 'thumbsUp' | 'twoHands';
 
 export const GESTURE_LABELS: Record<GestureName, string> = {
   none: '沒有看到手',
   palm: '張開手掌：轉動地球',
-  bunch: '五指靠攏：張開放大、靠攏縮小',
+  pinch: '拇指碰食指：分開放大、捏合縮小',
   fist: '握拳：暫停',
   point: '比食指：左右揮切換航段',
   thumbsUp: '比讚：播放',
@@ -62,11 +62,36 @@ export interface GestureActions {
   pause: () => void;
 }
 
+/**
+ * 揮動後要切到哪一段：播放中／暫停中從正在播的那段算起，其他時候從上次揮到的那段（focus）算起。
+ * 播完後播放器仍記著最後一段，以前一律從那段算，結果只會在它的前一段與後一段之間來回。
+ */
+export function nextLegIndex(
+  play: { status: string; currentId: string | null },
+  segments: { id: string }[],
+  focus: number,
+  dir: 1 | -1,
+) {
+  const n = segments.length;
+  const active = play.status === 'playing' || play.status === 'paused';
+  const cur = active && play.currentId ? segments.findIndex((s) => s.id === play.currentId) : focus;
+  return cur < 0 ? (dir > 0 ? 0 : n - 1) : (cur + dir + n) % n;
+}
+
 type P = NormalizedLandmark;
 const dist = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y);
 /** 含深度的距離：指尖朝向鏡頭時，平面上看起來很近，要靠 z 分辨 */
 const dist3 = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y, (a.z ?? 0) - (b.z ?? 0));
-const TIPS = [4, 8, 12, 16, 20];
+
+/** 拇指與食指：捏合（指尖相碰）或分開；食指縮回掌心時兩者都不算（那是握拳） */
+export function thumbIndex(lm: P[]): 'closed' | 'open' | null {
+  const size = dist(lm[0], lm[9]) || 1e-3;
+  if (dist3(lm[8], lm[5]) / size < 0.45) return null;
+  const d = dist3(lm[4], lm[8]) / size;
+  if (d < 0.3) return 'closed';
+  if (d > 0.65) return 'open';
+  return null;
+}
 
 /** 手指伸直：指尖離手腕比第二指節遠 */
 function extended(lm: P[], tip: number, pip: number) {
@@ -82,17 +107,8 @@ export function classify(lm: P[]): GestureName {
   const thumbOut = dist(lm[4], lm[5]) / size > 0.75;
   const curled = !idx && !mid && !ring && !pinky;
 
-  // 五指靠攏：五個指尖聚在一起，而且離指根還有一段距離（握拳時指尖會縮回掌心、貼近指根）
-  let cx = 0, cy = 0, cz = 0;
-  for (const i of TIPS) {
-    cx += lm[i].x;
-    cy += lm[i].y;
-    cz += lm[i].z ?? 0;
-  }
-  const c = { x: cx / 5, y: cy / 5, z: cz / 5 } as P;
-  const spread = Math.max(...TIPS.map((i) => dist3(lm[i], c))) / size;
-  const reach = [[8, 5], [12, 9], [16, 13], [20, 17]].reduce((a, [t, m]) => a + dist3(lm[t], lm[m]), 0) / 4 / size;
-  if (spread < 0.38 && reach > 0.5) return 'bunch';
+  // 捏合放在握拳之前判斷：捏著的時候中指以後可能彎著，不能被當成握拳而觸發暫停
+  if (thumbIndex(lm) === 'closed') return 'pinch';
   if (curled && thumbOut && lm[4].y < lm[5].y - 0.25 * size && lm[4].y < lm[0].y) return 'thumbsUp';
   if (curled) return 'fist';
   if (idx && !mid && !ring && !pinky) return 'point';
@@ -117,7 +133,8 @@ const HOLD_MS = 600; // 比讚、握拳要維持多久才觸發
 const SWIPE_COOLDOWN_MS = 1200;
 const SWIPE_WINDOW_MS = 500; // 這段時間內食指尖左右移動超過 SWIPE_DIST（畫面寬的比例）就算揮動
 const SWIPE_DIST = 0.15;
-const TRANSITION_MS = 1200; // 張開↔靠攏要在這段時間內完成才算縮放手勢
+const TRANSITION_MS = 1200; // 分開↔捏合要在這段時間內完成才算縮放手勢
+const REVERSE_BLOCK_MS = 2000; // 揮完手往回收的動作不算反方向揮動
 
 export class GestureController {
   private landmarker: HandLandmarker | null = null;
@@ -137,8 +154,10 @@ export class GestureController {
   private swipeTrail: { t: number; x: number }[] = [];
   private lastSwipe = 0;
   private lastPointAt = 0;
-  private lastPalmAt = -1e9;
-  private lastBunchAt = -1e9;
+  private lastSwipeDir = 0;
+  private lastOpenAt = -1e9;
+  private lastPinchAt = -1e9;
+  private openFrames = 0;
   private actionUntil = 0;
   lastLandmarks: P[][] = [];
 
@@ -243,7 +262,7 @@ export class GestureController {
     const z = Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), map.getZoom() + dir * 1.2));
     map.easeTo({ zoom: z, duration: 600 });
     // 用掉這次轉換，避免來回抖動時連續觸發
-    this.lastPalmAt = this.lastBunchAt = -1e9;
+    this.lastOpenAt = this.lastPinchAt = -1e9;
     this.flash(dir > 0 ? '放大 ＋' : '縮小 －', now);
   }
 
@@ -293,6 +312,13 @@ export class GestureController {
     }
     const g = this.candidateCount >= CONFIRM_FRAMES ? raw : this.gesture;
     this.setGesture(g, now, 1);
+    // 拇指食指分開（連續幾格才算）：剛捏合過就放大，否則記下時間，之後捏合時縮小
+    if (thumbIndex(lm) === 'open') {
+      if (++this.openFrames === CONFIRM_FRAMES && now - this.lastPinchAt < TRANSITION_MS) this.zoomStep(1, now);
+      if (this.openFrames >= CONFIRM_FRAMES) this.lastOpenAt = now;
+    } else {
+      this.openFrames = 0;
+    }
 
     // 手掌中心（前鏡頭畫面左右相反：使用者往右移，影像 x 變小）
     const c = palmCenter(lm);
@@ -322,10 +348,12 @@ export class GestureController {
       const xs = this.swipeTrail.map((q) => q.x);
       const last = xs[xs.length - 1];
       const moved = last - (last > xs[0] ? Math.min(...xs) : Math.max(...xs));
-      if (now - this.lastSwipe > SWIPE_COOLDOWN_MS && Math.abs(moved) > SWIPE_DIST) {
+      const dir = moved > 0 ? 1 : -1;
+      const reverse = dir === -this.lastSwipeDir && now - this.lastSwipe < REVERSE_BLOCK_MS;
+      if (now - this.lastSwipe > SWIPE_COOLDOWN_MS && !reverse && Math.abs(moved) > SWIPE_DIST) {
         this.lastSwipe = now;
+        this.lastSwipeDir = dir;
         this.swipeTrail = [];
-        const dir = moved > 0 ? 1 : -1;
         const name = this.actions.step(dir);
         this.flash(name ? `${dir > 0 ? '下一段 ▶' : '◀ 上一段'} ${name}` : '還沒有航線可以切換', now);
       }
@@ -349,14 +377,13 @@ export class GestureController {
   private setGesture(g: GestureName, now: number, hands: number) {
     if (g !== this.gesture) {
       // 張開 → 五指靠攏：縮小；五指靠攏 → 張開：放大（中間經過幾格認不出的手勢也算）
-      if (hands === 1 && g === 'bunch' && now - this.lastPalmAt < TRANSITION_MS) this.zoomStep(-1, now);
-      if (hands === 1 && g === 'palm' && now - this.lastBunchAt < TRANSITION_MS) this.zoomStep(1, now);
+      // 拇指食指分開 → 捏合：縮小
+      if (hands === 1 && g === 'pinch' && now - this.lastOpenAt < TRANSITION_MS) this.zoomStep(-1, now);
       this.gesture = g;
       this.gestureSince = now;
       this.holdFired = false;
     }
-    if (g === 'palm' && hands === 1) this.lastPalmAt = now;
-    if (g === 'bunch') this.lastBunchAt = now;
+    if (g === 'pinch') this.lastPinchAt = now;
     if (g !== this.state.gesture || hands !== this.state.hands) this.emit({ gesture: g, hands });
   }
 }
