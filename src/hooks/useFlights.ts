@@ -12,6 +12,8 @@ export interface FlightLeg {
   date?: string;
   /** 起飛時間（當地 HH:mm） */
   time?: string;
+  /** 表定抵達時間（抵達地當地 HH:mm，跨日加 +1），由航班查詢帶入或自己填 */
+  arrive?: string;
   /** 飛行時間（分鐘），使用者自己填 */
   duration?: number;
   hidden?: boolean;

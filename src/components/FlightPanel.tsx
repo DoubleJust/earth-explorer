@@ -27,6 +27,8 @@ import { airlineFromFlight, airlineLogoUrl, type Airline, type AirlineDb } from 
 import type { EarthEngine, Marker } from '../lib/engine';
 import { estimateMinutes, fmtDuration } from '../lib/flightStats';
 import { PassportDialog } from './PassportDialog';
+import { LegLookup, LookupKeyBar } from './FlightLookup';
+import { getLookupKey } from '../lib/flightLookup';
 import { distanceKm, fmtKm, fmtMi } from '../lib/flightGeo';
 import type { PlayState } from '../lib/flightManager';
 import type { SegmentInfo } from '../lib/flightSegments';
@@ -264,6 +266,12 @@ function SegmentDetail({
             <dd className="font-mono text-slate-100">{[leg.date, leg.time].filter(Boolean).join(' ')}</dd>
           </>
         )}
+        {leg?.arrive && (
+          <>
+            <dt className="text-slate-300">抵達</dt>
+            <dd className="font-mono text-slate-100">{leg.arrive.replace(/\+(\d)$/, '（+$1 天）')}</dd>
+          </>
+        )}
         {seg.kind === 'trip' && (
           <>
             <dt className="text-slate-300">飛行時間</dt>
@@ -395,6 +403,7 @@ function TripEditor({
     if (!dirty || confirm('放棄這次的變更？')) onCancel();
   };
 
+  const [hasLookupKey, setHasLookupKey] = useState(() => !!getLookupKey());
   const patch = (id: string, p: Partial<FlightLeg>) => setLegs((ls) => ls.map((l) => (l.id === id ? { ...l, ...p } : l)));
 
   /** 「TPE MNL BNE TPE」→ 三段；已填的航班、日期依順序保留 */
@@ -472,6 +481,8 @@ function TripEditor({
         </div>
       </div>
 
+      <LookupKeyBar hasKey={hasLookupKey} onChange={setHasLookupKey} />
+
       <div className="space-y-2">
         {legs.map((l, i) => (
           <div key={l.id} className="rounded-xl bg-white/5 p-2">
@@ -500,6 +511,7 @@ function TripEditor({
               <input type="date" value={l.date ?? ''} onChange={(e) => patch(l.id, { date: e.target.value })} className={field} aria-label={`第 ${i + 1} 段日期`} />
               <input type="time" value={l.time ?? ''} onChange={(e) => patch(l.id, { time: e.target.value })} className={field} aria-label={`第 ${i + 1} 段起飛時間`} title="起飛時間" />
             </div>
+            <LegLookup leg={l} hasKey={hasLookupKey} onApply={(p) => patch(l.id, p)} />
             <LegExtras leg={l} label={`第 ${i + 1} 段`} airports={airports} airlines={airlines} onDuration={(duration) => patch(l.id, { duration })} field={field} />
           </div>
         ))}
