@@ -144,31 +144,71 @@ export function cachedLookup(flight: string, date: string): FlightInfo[] | null 
   return readCache()[`${flight}|${date}`]?.flights ?? null;
 }
 
+/** 免費方案限制每秒 1 次：所有查詢排隊，兩次之間至少隔這麼久 */
+const MIN_GAP_MS = 1300;
+let nextSlot = 0;
+async function waitTurn(signal?: AbortSignal) {
+  const now = Date.now();
+  const at = Math.max(now, nextSlot);
+  nextSlot = at + MIN_GAP_MS;
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+  // 排隊時已經被新的查詢取代：不要送出，免得白白用掉額度
+  if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+}
+
+/** RapidAPI 的錯誤內容像 {"message":"You have exceeded the MONTHLY quota ..."} */
+async function serverMessage(res: Response): Promise<string> {
+  try {
+    const m = (JSON.parse(await res.text()) as { message?: unknown }).message;
+    return typeof m === 'string' ? m.slice(0, 160) : '';
+  } catch {
+    return '';
+  }
+}
+
 export async function lookupFlight(flightRaw: string, date: string, signal?: AbortSignal): Promise<LookupResult> {
   const flight = flightRaw.replace(/\s+/g, '').toUpperCase();
   const cacheKey = `${flight}|${date}`;
   const cache = readCache();
-  if (cache[cacheKey]) return { ok: true, flights: cache[cacheKey].flights };
+  const notFound: LookupResult = { ok: false, reason: 'not-found', message: `查不到 ${flight} 在 ${date} 的班次` };
+  const hit = cache[cacheKey];
+  if (hit) return hit.flights.length ? { ok: true, flights: hit.flights } : notFound;
 
   const key = getLookupKey();
   if (!key) return { ok: false, reason: 'no-key', message: '還沒設定 AeroDataBox 金鑰' };
 
-  let res: Response;
-  try {
-    res = await fetch(
+  const request = async () => {
+    await waitTurn(signal);
+    return fetch(
       `https://${HOST}/flights/Number/${encodeURIComponent(flight)}/${date}?dateLocalRole=Departure&withAircraftImage=false&withLocation=false`,
       { headers: { 'X-RapidAPI-Key': key, 'X-RapidAPI-Host': HOST }, signal },
     );
+  };
+  let res: Response;
+  try {
+    res = await request();
+    if (res.status === 429) {
+      // 429 有兩種：額度用完（重試沒用）、查太快（等一下再試一次）
+      let msg = await serverMessage(res);
+      if (!/quota|monthly/i.test(msg)) {
+        res = await request();
+        if (res.status === 429) msg = await serverMessage(res);
+      }
+      if (res.status === 429) {
+        const monthly = /quota|monthly/i.test(msg);
+        const text = monthly ? '這個月的免費查詢次數用完了' : '查詢太頻繁，被航班資料服務擋下，請等一分鐘再按「查詢航班」';
+        return { ok: false, reason: 'quota', message: msg ? `${text}（服務訊息：${msg}）` : text };
+      }
+    }
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
     return { ok: false, reason: 'network', message: '連不上航班資料服務，請檢查網路' };
   }
   if (res.status === 401 || res.status === 403) return { ok: false, reason: 'bad-key', message: '金鑰無效，或還沒在 RapidAPI 訂閱 AeroDataBox（免費方案也要按訂閱）' };
-  if (res.status === 429) return { ok: false, reason: 'quota', message: '這個月的免費查詢次數用完了（或查太快，稍等一下再試）' };
   if (res.status === 204 || res.status === 404) {
     cache[cacheKey] = { t: Date.now(), flights: [] };
     writeCache(cache);
-    return { ok: false, reason: 'not-found', message: `查不到 ${flight} 在 ${date} 的班次` };
+    return notFound;
   }
   if (!res.ok) return { ok: false, reason: 'network', message: `航班資料服務回應錯誤（${res.status}）` };
 
@@ -180,6 +220,6 @@ export async function lookupFlight(flightRaw: string, date: string, signal?: Abo
   }
   cache[cacheKey] = { t: Date.now(), flights };
   writeCache(cache);
-  if (!flights.length) return { ok: false, reason: 'not-found', message: `查不到 ${flight} 在 ${date} 的班次` };
+  if (!flights.length) return notFound;
   return { ok: true, flights };
 }

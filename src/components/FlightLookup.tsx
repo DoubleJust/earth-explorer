@@ -114,7 +114,10 @@ export function LegLookup({
     setStatus({ kind: 'done', info });
   };
 
+  const timer = useRef(0);
   const run = async () => {
+    // 手動查詢時取消還在等的自動查詢，否則會連送兩次、撞到每秒 1 次的限制
+    window.clearTimeout(timer.current);
     abort.current?.abort();
     const ctl = new AbortController();
     abort.current = ctl;
@@ -133,10 +136,12 @@ export function LegLookup({
   runRef.current = run;
 
   useEffect(() => {
+    // 航班號或日期改了：還在查的舊結果作廢，不要蓋到新的內容上
+    abort.current?.abort();
     setStatus({ kind: 'idle' });
     if (!ready || `${flight}|${date}` === initial.current) return;
-    const t = window.setTimeout(() => void runRef.current(), 1200);
-    return () => window.clearTimeout(t);
+    timer.current = window.setTimeout(() => void runRef.current(), 1200);
+    return () => window.clearTimeout(timer.current);
   }, [ready, flight, date]);
 
   useEffect(() => () => abort.current?.abort(), []);
@@ -163,10 +168,11 @@ export function LegLookup({
               {status.info.from} {status.info.depart} → {status.info.to} {status.info.arrive}
             </span>
           )}
-          {status.kind === 'error' && <span className="text-amber-200">{status.message}</span>}
           {status.kind === 'choose' && '這個班號有多段，請選一段：'}
         </span>
       </div>
+      {/* 錯誤訊息較長，放在下一行完整顯示，不截斷 */}
+      {status.kind === 'error' && <p className="mt-1 break-words text-amber-200">{status.message}</p>}
       {status.kind === 'choose' && (
         <div className="mt-1 flex flex-col gap-1">
           {status.flights.map((f) => (
