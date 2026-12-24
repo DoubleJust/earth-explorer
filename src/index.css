@@ -142,3 +142,33 @@ body,
 .night-ui .glass {
   background: rgb(12 18 32 / 0.55);
 }
+
+/* iPhone／iPad 的日期、時間欄位：預設外觀不理會 width，會撐破版面、疊到隔壁欄；
+   空白時也不像電腦會顯示「年/月/日」，所以另外疊上提示字。只在 iOS 套用（-webkit-touch-callout 只有 iOS 支援） */
+.dt-hint {
+  display: none;
+}
+@supports (-webkit-touch-callout: none) {
+  .dt-input {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    height: 1.5rem;
+  }
+  .dt-input::-webkit-date-and-time-value {
+    margin: 0;
+    text-align: left;
+  }
+  .dt-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    padding-inline: 0.5rem;
+    font-size: 0.75rem;
+    color: var(--color-slate-400);
+    pointer-events: none;
+  }
+}

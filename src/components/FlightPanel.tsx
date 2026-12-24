@@ -495,7 +495,7 @@ function TripEditor({
               )}
             </div>
             {/* 先填航班編號與日期：有設定金鑰時會自動帶入下面的機場與時間 */}
-            <div className="grid grid-cols-[1fr_1.2fr_0.9fr] gap-1.5">
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)] gap-1.5">
               <input
                 value={l.flight ?? ''}
                 onChange={(e) => patch(l.id, { flight: e.target.value.toUpperCase() })}
@@ -504,8 +504,15 @@ function TripEditor({
                 aria-label={`第 ${i + 1} 段航班編號`}
                 autoCapitalize="characters"
               />
-              <input type="date" value={l.date ?? ''} onChange={(e) => patch(l.id, { date: e.target.value })} className={field} aria-label={`第 ${i + 1} 段日期`} />
-              <input type="time" value={l.time ?? ''} onChange={(e) => patch(l.id, { time: e.target.value })} className={field} aria-label={`第 ${i + 1} 段起飛時間`} title="起飛時間" />
+              {/* dt-input／dt-hint（index.css）：iPhone 的日期、時間欄位有自己的最小寬度，空白時也不顯示提示 */}
+              <div className="relative min-w-0">
+                <input type="date" value={l.date ?? ''} onChange={(e) => patch(l.id, { date: e.target.value })} className={`${field} dt-input`} aria-label={`第 ${i + 1} 段日期`} />
+                {!l.date && <span className="dt-hint" aria-hidden="true">日期</span>}
+              </div>
+              <div className="relative min-w-0">
+                <input type="time" value={l.time ?? ''} onChange={(e) => patch(l.id, { time: e.target.value })} className={`${field} dt-input`} aria-label={`第 ${i + 1} 段起飛時間`} title="起飛時間" />
+                {!l.time && <span className="dt-hint" aria-hidden="true">起飛時間</span>}
+              </div>
             </div>
             <LegLookup leg={l} hasKey={hasLookupKey} onApply={(p) => patch(l.id, p)} />
             <div className="mt-1.5 flex items-center gap-1.5">
