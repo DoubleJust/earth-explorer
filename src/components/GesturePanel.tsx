@@ -6,7 +6,8 @@ import { drawHands, GESTURE_LABELS, GestureController, nextLegIndex, type Gestur
 
 const HELP: [string, string][] = [
   ['🖐️', '張開手掌移動：轉動地球'],
-  ['🤏', '拇指和食指捏合：縮小；捏著再分開：放大'],
+  ['🤏', '捏合：縮小，重複捏就連續縮小'],
+  ['👌', '捏住停一下再分開：放大，重複分開就連續放大'],
   ['🙌', '雙手張開拉開／靠近：放大／縮小'],
   ['☝️', '比食指左右揮：上一段／下一段航線（揮完手停一下再揮下一次）'],
   ['👍', '比讚：播放航線'],
@@ -18,15 +19,20 @@ interface Props {
   segments: FlightSegment[];
   play: PlayState;
   onClose: () => void;
+  /** 手機上飛行路線面板開著：收起說明，讓出空間 */
+  compact: boolean;
 }
 
 /** 手勢模式：角落的鏡頭預覽（含手部骨架）、目前辨識到的手勢與手勢說明 */
-export function GesturePanel({ engine, segments, play, onClose }: Props) {
+export function GesturePanel({ engine, segments, play, onClose, compact }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [state, setState] = useState<GestureState>({ phase: 'loading', gesture: 'none', hands: 0 });
   // 手機畫面小，說明預設收起
   const [help, setHelp] = useState(() => !window.matchMedia('(max-width: 639px)').matches);
+  useEffect(() => {
+    if (compact) setHelp(false);
+  }, [compact]);
   // 手勢觸發的動作會用到最新的航段與播放狀態
   const latest = useRef({ segments, play, focus: -1 });
   latest.current.segments = segments;
@@ -65,9 +71,13 @@ export function GesturePanel({ engine, segments, play, onClose }: Props) {
 
     // 骨架另外用 requestAnimationFrame 畫，不經過 React
     let raf = 0;
+    let drawn: typeof ctl.lastLandmarks | null = null;
     const draw = () => {
       const ctx = canvasRef.current?.getContext('2d');
-      if (ctx) drawHands(ctx, ctl.lastLandmarks);
+      if (ctx && ctl.lastLandmarks !== drawn) {
+        drawn = ctl.lastLandmarks;
+        drawHands(ctx, drawn);
+      }
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
@@ -80,25 +90,28 @@ export function GesturePanel({ engine, segments, play, onClose }: Props) {
   const running = state.phase === 'running';
   return (
     <div
-      className="glass absolute top-[7rem] left-3 z-20 w-40 overflow-hidden rounded-2xl text-slate-100 sm:top-20 sm:left-4 sm:w-56"
+      className="glass absolute top-[7rem] left-3 z-20 flex max-h-[calc(100dvh-8rem-var(--flight-h,0px)-var(--night-h,0px)-var(--attrib-h,1.5rem)-var(--status-h,2.5rem))] w-40 flex-col overflow-hidden rounded-2xl text-slate-100 sm:top-20 sm:left-[calc(1rem+var(--flight-w,0px))] sm:max-h-[calc(100dvh-10rem)] sm:w-56"
       role="region"
       aria-label="手勢模式"
     >
       <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold">
         <Hand className="h-4 w-4 text-cyan-300" />
         <span className="flex-1">手勢模式</span>
-        <button
-          onClick={() => setHelp(!help)}
-          className="rounded px-1.5 py-0.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white"
-          aria-expanded={help}
-        >
-          {help ? '收起' : '說明'}
-        </button>
+        {/* 手機上飛行路線面板開著時沒有位置放說明 */}
+        {!compact && (
+          <button
+            onClick={() => setHelp(!help)}
+            className="rounded px-1.5 py-0.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white"
+            aria-expanded={help}
+          >
+            {help ? '收起' : '說明'}
+          </button>
+        )}
         <button onClick={onClose} className="rounded p-0.5 text-slate-300 hover:bg-white/10 hover:text-white" aria-label="關閉手勢模式">
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="relative aspect-[4/3] bg-black/60">
+      <div className="relative aspect-[4/3] shrink-0 bg-black/60">
         <video ref={videoRef} className="h-full w-full -scale-x-100 object-cover" muted playsInline />
         <canvas ref={canvasRef} width={320} height={240} className="absolute inset-0 h-full w-full" />
         {!running && (
@@ -121,7 +134,7 @@ export function GesturePanel({ engine, segments, play, onClose }: Props) {
         </p>
       )}
       {help && (
-        <ul className="space-y-1 border-t border-white/10 px-2.5 py-2 text-xs text-slate-300">
+        <ul className="min-h-0 space-y-1 overflow-y-auto border-t border-white/10 px-2.5 py-2 text-xs text-slate-300">
           {HELP.map(([icon, text]) => (
             <li key={text} className="flex gap-1.5">
               <span>{icon}</span>

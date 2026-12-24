@@ -5,6 +5,7 @@ import { GlobeView } from './components/GlobeView';
 import { MarkerCard, PlaceCard, PlaceStrip, type PlaceInfo } from './components/InfoCard';
 import { DayNightToggle, NightPanel } from './components/NightMode';
 import { FlightPanel } from './components/FlightPanel';
+import { PlaybackPill } from './components/PlaybackPill';
 import { LoadingScreen } from './components/LoadingScreen';
 import { SearchBar } from './components/SearchBar';
 import { StatusBar } from './components/StatusBar';
@@ -55,7 +56,7 @@ export default function App() {
 
   const online = useOnlineStatus();
   const { toasts, push, dismiss } = useToasts();
-  const { markers, add, update, remove, importMarkers } = useMarkers();
+  const { markers, add, update, remove, importMarkers, recovered: markersRecovered } = useMarkers();
   // 手機寬度（< 640 px）：面板互相讓位
   const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 639px)').matches);
   useEffect(() => {
@@ -96,6 +97,8 @@ export default function App() {
         const m = add({ name: defaultName, lat: p.lat, lon: p.lon, height: p.height, color: s.markerColor });
         void engineRef.current?.groundHeight(p.lat, p.lon).then((height) => update(m.id, { height }));
         setSelection({ kind: 'marker', id: m.id });
+        // 放好一個就結束，免得接著點地球又多出一個
+        setAddMode(false);
         lookup(p, Math.min(cameraHeight, 50_000), (r) => {
           if (r && !(r instanceof Error) && r.name) {
             // 只在使用者還沒自己改名時套用地名
@@ -170,6 +173,11 @@ export default function App() {
     window.addEventListener('earth-explorer:storage-error', on);
     return () => window.removeEventListener('earth-explorer:storage-error', on);
   }, [push]);
+  // 開啟時有資料讀不出來：原始內容已另外保留，提醒使用者
+  const recovered = flights.recovered || markersRecovered;
+  useEffect(() => {
+    if (recovered) push('有部分航線或標記讀不出來，已略過；原始內容另外保留在這台裝置，按「備份」會一起存進檔案', 'error');
+  }, [recovered, push]);
   // Esc 關閉地點／標記資訊卡（正在輸入文字時不攔截）
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
@@ -336,6 +344,7 @@ export default function App() {
   const placeKey = selection?.kind === 'place' ? `${selection.info.point.lat},${selection.info.point.lon}` : '';
   useEffect(() => setPlaceFull(false), [placeKey]);
   const placeInPanel = flightsOpen && selection?.kind === 'place' && !placeFull;
+  const flightPanelHidden = selection !== null && !placeInPanel;
   const addMarkerFromPlace = (info: PlaceInfo) => {
     const m = add({
       name: info.name || `標記 ${markers.length + 1}`,
@@ -384,6 +393,7 @@ export default function App() {
             onTerrain={setTerrain}
             onAddMode={(v) => {
               setAddMode(v);
+              if (v) setSelection(null);
               // 提示只用畫面上的提示條，不另外跳訊息（以前同一句話會出現三次）
             }}
             onMarkerColor={setMarkerColor}
@@ -420,7 +430,7 @@ export default function App() {
               }}
               play={playState}
               // 地點／標記資訊卡跟面板在同一個位置：資訊卡開著時先把面板藏起來
-              hidden={selection !== null && !placeInPanel}
+              hidden={flightPanelHidden}
               placeStrip={
                 placeInPanel && selection?.kind === 'place' ? (
                   <PlaceStrip
@@ -453,6 +463,7 @@ export default function App() {
 
           {selectedMarker && (
             <MarkerCard
+              key={selectedMarker.id}
               marker={selectedMarker}
               onClose={() => setSelection(null)}
               onUpdate={(patch) => update(selectedMarker.id, patch)}
@@ -469,13 +480,16 @@ export default function App() {
 
           <DayNightToggle night={night} onChange={setNight} />
           {gestures && (
-            <GesturePanel engine={engine} segments={segments} play={playState} onClose={closeGestures} />
+            <GesturePanel engine={engine} segments={segments} play={playState} onClose={closeGestures} compact={phone && flightsOpen} />
           )}
           {/* 手機上時間面板預設收成一行（展開會擋住大半個地球），按 ⌃ 展開 */}
-          {night && <NightPanel engine={engine} compact={phone} />}
+          {night && <NightPanel engine={engine} compact={phone} locked={phone && flightsOpen} />}
+          {(playState.status === 'playing' || playState.status === 'paused') && !addMode && (!flightsOpen || flightPanelHidden) && !(phone && selection) && (
+            <PlaybackPill play={playState} flights={engine.flights} />
+          )}
 
           {addMode && (
-            <div className="pointer-events-none absolute bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1rem)] left-1/2 z-20 -translate-x-1/2 rounded-full bg-cyan-400 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg sm:bottom-20">
+            <div className="pointer-events-none absolute max-sm:hidden bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1rem)] left-1/2 z-20 -translate-x-1/2 rounded-full bg-cyan-400 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg sm:bottom-20">
               點擊地球放置標記
             </div>
           )}

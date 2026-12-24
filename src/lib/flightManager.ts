@@ -83,6 +83,7 @@ export class FlightManager {
 
   setSegments(segs: FlightSegment[]) {
     this.segments = segs;
+    this.paths.clear(); // 同一段的機場可能改了，鏡頭要跟新的路線
     this.arcs.setArcs(segs.map((s) => ({ id: s.id, from: s.from, to: s.to, color: s.color, km: s.km })));
     this.ensureLayer();
     (this.map.getSource(TRACKS) as { setData?: (d: unknown) => void } | undefined)?.setData?.(this.tracksData());

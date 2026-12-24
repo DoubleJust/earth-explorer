@@ -1,8 +1,13 @@
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>,
+);
 
 // 請瀏覽器把本站資料（圖磚快取、航線紀錄）標成「持續保存」，空間不足時才不會被自動清掉。
 // Chrome 會依使用情況（加入書籤、安裝成 App、常常開）自動決定要不要同意，不會跳視窗。

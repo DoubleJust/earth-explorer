@@ -65,6 +65,8 @@ self.addEventListener('fetch', (event) => {
 });
 
 async function networkFirst(req) {
+  // 不把新的 index.html 存進目前這一版的快取：它要的新 JS 還沒存下來，這時斷網會整個白畫面。
+  // 新版的首頁與檔案由新的 service worker 在安裝時一起存好才切換。
   const cache = await caches.open(APP_CACHE);
   try {
     const res = await Promise.race([
@@ -72,7 +74,6 @@ async function networkFirst(req) {
       fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), NAV_TIMEOUT_MS)),
     ]);
-    if (res.ok) cache.put('./', res.clone());
     return res;
   } catch {
     return (await cache.match("./", { ignoreVary: true })) || Response.error();

@@ -47,13 +47,13 @@ function fmtLocal(ms: number) {
  * 夜景模式的時間面板：模擬時間（UTC）、播放／暫停、速度、拖曳調整一天中的時刻。
  * 時間只存在這個元件裡，每 0.1 秒更新一次，不會讓整個 App 重繪。
  */
-export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?: boolean }) {
+export function NightPanel({ engine, compact, locked }: { engine: EarthEngine; compact?: boolean; /** 手機上飛行路線面板開著：只能維持一行，兩個面板同時展開會互相擠壓 */ locked?: boolean }) {
   // 手機上時間面板預設收成一行（時間＋播放鍵），按展開才顯示完整面板
   const [expand, setExpand] = useState(false);
   useEffect(() => {
-    if (!compact) setExpand(false);
-  }, [compact]);
-  const mini = compact && !expand;
+    if (!compact || locked) setExpand(false);
+  }, [compact, locked]);
+  const mini = compact && (!expand || locked);
   const [simTime, setSimTime] = useState(() => Date.now());
   // 預設停在現在的時間；要看晨昏線移動再按播放
   const [playing, setPlaying] = useState(false);
@@ -125,11 +125,12 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
     setPlaying(!playing);
   };
 
+  // 矮螢幕手機開著飛行路線面板時連這一行都收起（max-height），把空間留給清單
   if (mini) {
     return (
       <div
         ref={ref}
-        className={`glass absolute bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1rem)] left-3 z-20 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-slate-100 ${narrow ? 'right-[4.5rem]' : 'right-3'}`}
+        className={`glass absolute bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+1rem)] left-3 z-20 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-slate-100 ${narrow ? 'right-[4.5rem]' : 'right-3'} ${locked ? '[@media(max-height:740px)]:hidden' : ''}`}
       >
         <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
         <span className="min-w-0 flex-1 truncate font-mono text-xs">
@@ -142,9 +143,11 @@ export function NightPanel({ engine, compact }: { engine: EarthEngine; compact?:
         >
           {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
         </button>
-        <button className={btn} onClick={() => setExpand(true)} aria-label="展開時間面板" title="展開時間面板">
-          <ChevronUp className="h-4 w-4" />
-        </button>
+        {!locked && (
+          <button className={btn} onClick={() => setExpand(true)} aria-label="展開時間面板" title="展開時間面板">
+            <ChevronUp className="h-4 w-4" />
+          </button>
+        )}
       </div>
     );
   }

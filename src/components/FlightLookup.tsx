@@ -8,6 +8,7 @@ import {
   setLookupKey,
   type FlightInfo,
 } from '../lib/flightLookup';
+import { lookupKeyOf } from '../lib/records';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -81,6 +82,7 @@ export function LookupKeyBar({ hasKey, onChange }: { hasKey: boolean; onChange: 
 
 type Status =
   | { kind: 'idle' }
+  | { kind: 'waiting' }
   | { kind: 'loading' }
   | { kind: 'done'; info: FlightInfo }
   | { kind: 'choose'; flights: FlightInfo[] }
@@ -94,28 +96,33 @@ export function LegLookup({
   leg,
   hasKey,
   onApply,
+  onBusy,
 }: {
   leg: FlightLeg;
   hasKey: boolean;
   onApply: (p: Partial<FlightLeg>) => void;
+  /** 等待或正在查詢：這時候先不要讓使用者儲存 */
+  onBusy: (busy: boolean) => void;
 }) {
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const flight = (leg.flight ?? '').replace(/\s+/g, '');
   const date = leg.date ?? '';
   const ready = hasKey && FLIGHT_RE.test(flight) && DATE_RE.test(date);
-  // 打開編輯畫面時已經有的航班與日期不自動查（不然每次編輯舊行程都會用掉額度）
-  const initial = useRef(`${flight}|${date}`);
+  const key = lookupKeyOf(flight, date);
+  // 打開編輯畫面時已經填好的航班與日期不自動查（不然每次編輯舊行程都會用掉額度）；改過之後就算改回來也要重查
+  const initial = useRef(leg.from && leg.to ? key : '');
+  const changed = useRef(false);
   const abort = useRef<AbortController | null>(null);
   const applyRef = useRef(onApply);
   applyRef.current = onApply;
 
   const apply = (info: FlightInfo) => {
-    applyRef.current({ from: info.from, to: info.to, time: info.depart, arrive: info.arrive, duration: info.minutes || undefined });
+    applyRef.current({ from: info.from, to: info.to, time: info.depart, arrive: info.arrive, duration: info.minutes || undefined, auto: key });
     setStatus({ kind: 'done', info });
   };
 
   const timer = useRef(0);
-  const run = async () => {
+  const run = async (manual: boolean) => {
     // 手動查詢時取消還在等的自動查詢，否則會連送兩次、撞到每秒 1 次的限制
     window.clearTimeout(timer.current);
     abort.current?.abort();
@@ -123,7 +130,7 @@ export function LegLookup({
     abort.current = ctl;
     setStatus({ kind: 'loading' });
     try {
-      const r = await lookupFlight(flight, date, ctl.signal);
+      const r = await lookupFlight(flight, date, ctl.signal, manual);
       if (ctl.signal.aborted) return;
       if (!r.ok) setStatus({ kind: 'error', message: r.message });
       else if (r.flights.length === 1) apply(r.flights[0]);
@@ -138,11 +145,23 @@ export function LegLookup({
   useEffect(() => {
     // 航班號或日期改了：還在查的舊結果作廢，不要蓋到新的內容上
     abort.current?.abort();
-    setStatus({ kind: 'idle' });
-    if (!ready || `${flight}|${date}` === initial.current) return;
-    timer.current = window.setTimeout(() => void runRef.current(), 1200);
+    if (key !== initial.current) changed.current = true;
+    if (!ready || !changed.current) {
+      setStatus({ kind: 'idle' });
+      return;
+    }
+    setStatus({ kind: 'waiting' });
+    timer.current = window.setTimeout(() => void runRef.current(false), 1200);
     return () => window.clearTimeout(timer.current);
-  }, [ready, flight, date]);
+  }, [ready, key]);
+
+  const busy = status.kind === 'waiting' || status.kind === 'loading';
+  const busyRef = useRef(onBusy);
+  busyRef.current = onBusy;
+  useEffect(() => {
+    busyRef.current(busy);
+    return () => busyRef.current(false);
+  }, [busy]);
 
   useEffect(() => () => abort.current?.abort(), []);
 
@@ -151,17 +170,17 @@ export function LegLookup({
     <div className="mt-1.5 text-xs" aria-live="polite">
       <div className="flex min-w-0 items-center gap-1.5">
         <button
-          onClick={() => void run()}
+          onClick={() => void run(true)}
           disabled={!ready || status.kind === 'loading'}
           className="flex shrink-0 items-center gap-1 rounded-lg bg-white/10 px-2 py-1 hover:bg-white/20 disabled:opacity-40"
           aria-label="用航班號與日期查詢"
         >
-          {status.kind === 'loading' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
           查詢航班
         </button>
         <span className="min-w-0 truncate text-slate-300">
           {status.kind === 'idle' && (ready ? '' : '填航班號與日期後自動查詢')}
-          {status.kind === 'loading' && '查詢中…'}
+          {busy && '查詢中…'}
           {status.kind === 'done' && (
             <span className="text-emerald-300">
               <Check className="mr-0.5 inline h-3.5 w-3.5" />

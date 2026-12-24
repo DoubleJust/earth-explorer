@@ -786,8 +786,10 @@ export class EarthEngine {
   private renderPin(el: HTMLElement, color: string, name: string, selected: boolean) {
     const s = selected ? 1.2 : 1;
     el.innerHTML = `<svg width="${30 * s}" height="${40 * s}" viewBox="0 0 30 40" style="filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))">
-      <path d="M15 1C7.3 1 1 7.3 1 15c0 10.5 14 24 14 24s14-13.5 14-24C29 7.3 22.7 1 15 1z" fill="${color}" stroke="#fff" stroke-width="2"/>
+      <path d="M15 1C7.3 1 1 7.3 1 15c0 10.5 14 24 14 24s14-13.5 14-24C29 7.3 22.7 1 15 1z" stroke="#fff" stroke-width="2"/>
       <circle cx="15" cy="15" r="5.5" fill="#fff"/></svg>`;
+    // 顏色可能來自備份檔，用 setAttribute 設定，不放進 innerHTML
+    el.querySelector('path')!.setAttribute('fill', color);
     const label = document.createElement('div');
     label.className = 'pin-label';
     label.textContent = name;

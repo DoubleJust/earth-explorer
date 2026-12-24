@@ -30,7 +30,7 @@ export function StatusBar({ cursor, camera, online, loadingTiles }: Props) {
   return (
     <div
       ref={ref}
-      className="glass pointer-events-auto absolute bottom-[calc(var(--attrib-h,1.5rem)+0.5rem)] left-3 z-20 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl px-3 py-2 font-mono text-xs text-slate-200 sm:bottom-7 sm:left-4 sm:text-xs">
+      className="glass pointer-events-auto absolute bottom-[calc(var(--attrib-h,1.5rem)+0.5rem)] left-3 z-20 flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-4 gap-y-1 rounded-xl px-3 py-2 font-mono text-xs text-slate-200 sm:bottom-7 sm:left-4 sm:text-xs">
       <span className="flex items-center gap-1.5" title={`${source}位置`}>
         <Crosshair className="h-3.5 w-3.5 text-cyan-300" />
         {p ? (

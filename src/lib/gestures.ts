@@ -134,6 +134,9 @@ const SWIPE_COOLDOWN_MS = 1200;
 const SWIPE_WINDOW_MS = 500; // 這段時間內食指尖左右移動超過 SWIPE_DIST（畫面寬的比例）就算揮動
 const SWIPE_DIST = 0.15;
 const TRANSITION_MS = 1200; // 分開↔捏合要在這段時間內完成才算縮放手勢
+const ZOOM_REVERSE_MS = 1500; // 縮放後這段時間內的反方向動作只是把手指放回原位，不算數，才能連續放大或縮小
+const IDLE_DETECT_MS = 120; // 畫面裡沒有手時，辨識放慢省電
+const MAX_DETECT_ERRORS = 5;
 const REVERSE_BLOCK_MS = 2000; // 揮完手往回收的動作不算反方向揮動
 
 export class GestureController {
@@ -158,6 +161,11 @@ export class GestureController {
   private lastOpenAt = -1e9;
   private lastPinchAt = -1e9;
   private openFrames = 0;
+  private lastZoomAt = -1e9;
+  private lastZoomDir = 0;
+  private nextDetectAt = 0;
+  private lastHandAt = 0;
+  private errors = 0;
   private actionUntil = 0;
   lastLandmarks: P[][] = [];
 
@@ -210,6 +218,8 @@ export class GestureController {
         return;
       }
       this.stream = stream;
+      // 鏡頭被系統收回（切到別的 App、別的程式搶走）：說清楚，不要停在最後一格
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => this.fail('鏡頭已中斷，請關閉再重新打開手勢模式'));
       this.video.srcObject = stream;
       this.video.muted = true;
       this.video.playsInline = true;
@@ -230,6 +240,13 @@ export class GestureController {
     }
   }
 
+  private fail(message: string) {
+    if (this.stopped || this.state.phase === 'error') return;
+    this.emit({ phase: 'error', message, gesture: 'none', hands: 0, action: undefined });
+    this.lastLandmarks = [];
+    this.release();
+  }
+
   stop() {
     this.stopped = true;
     this.release();
@@ -247,17 +264,34 @@ export class GestureController {
   private loop = () => {
     if (this.stopped || !this.landmarker) return;
     const v = this.video;
-    if (v.readyState >= 2 && v.currentTime !== this.lastVideoTime) {
+    const start = performance.now();
+    if (v.readyState >= 2 && v.currentTime !== this.lastVideoTime && start >= this.nextDetectAt) {
       this.lastVideoTime = v.currentTime;
-      const now = performance.now();
-      const res = this.landmarker.detectForVideo(v, now);
-      this.lastLandmarks = res.landmarks;
-      this.handle(res.landmarks, now);
+      try {
+        const res = this.landmarker.detectForVideo(v, start);
+        this.lastLandmarks = res.landmarks;
+        this.handle(res.landmarks, start);
+        this.errors = 0;
+        if (res.landmarks.length) this.lastHandAt = start;
+      } catch (e) {
+        console.warn('[gestures] 辨識失敗', e);
+        // 偶爾一格失敗就略過；連續失敗就停下來並關掉鏡頭
+        if (++this.errors >= MAX_DETECT_ERRORS) {
+          this.fail('手勢辨識發生錯誤，已關閉鏡頭；請重新打開手勢模式');
+          return;
+        }
+      }
+      // 辨識跟畫面共用同一個執行緒：每次辨識後至少空出相同的時間給地圖；一秒沒看到手就放慢
+      const end = performance.now();
+      this.nextDetectAt = end - this.lastHandAt > 1000 ? end + IDLE_DETECT_MS : end + (end - start);
     }
     this.frame = requestAnimationFrame(this.loop);
   };
 
   private zoomStep(dir: 1 | -1, now: number) {
+    if (dir === -this.lastZoomDir && now - this.lastZoomAt < ZOOM_REVERSE_MS) return;
+    this.lastZoomDir = dir;
+    this.lastZoomAt = now;
     const map = this.engine.map;
     const z = Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), map.getZoom() + dir * 1.2));
     map.easeTo({ zoom: z, duration: 600 });
@@ -376,7 +410,6 @@ export class GestureController {
 
   private setGesture(g: GestureName, now: number, hands: number) {
     if (g !== this.gesture) {
-      // 張開 → 五指靠攏：縮小；五指靠攏 → 張開：放大（中間經過幾格認不出的手勢也算）
       // 拇指食指分開 → 捏合：縮小
       if (hands === 1 && g === 'pinch' && now - this.lastOpenAt < TRANSITION_MS) this.zoomStep(-1, now);
       this.gesture = g;

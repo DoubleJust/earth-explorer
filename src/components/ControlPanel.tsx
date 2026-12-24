@@ -15,7 +15,7 @@ import {
   Tags,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { storageStatus } from '../lib/tileCache';
+import { storageStatus } from '../lib/storageInfo';
 import { MARKER_COLORS } from '../lib/config';
 import { availableBaseLayers, type BaseLayerId } from '../lib/layerDefs';
 
@@ -287,7 +287,7 @@ export function ControlPanel(p: Props) {
               <Toggle label="國界與地名" checked={p.labels} onChange={p.onLabels} icon={<Tags className="h-4 w-4 text-slate-300" />} />
             )}
             <Toggle label="3D 地形" checked={p.terrain} onChange={p.onTerrain} icon={<Mountain className="h-4 w-4 text-slate-300" />} />
-            <p className="flex items-center gap-1.5 px-2 pt-2 text-xs text-slate-300">
+            <p className="flex items-center gap-1.5 px-2 pt-2 text-xs text-slate-300 pointer-coarse:hidden">
               <Globe2 className="h-3 w-3" /> 右鍵拖曳或 Ctrl+左鍵 調整視角
             </p>
             <p className="px-2 pt-1 text-xs text-slate-300">版本 {__APP_VERSION__}</p>
@@ -305,10 +305,11 @@ export function ControlPanel(p: Props) {
         )}
 
         {menu === 'marker' && p.addMode && !p.cardOpen && (
-          <div className="glass absolute top-0 right-full mr-2 w-56 rounded-2xl p-3 text-slate-100">
+          // 手機：放在畫面下方一條，不擋住要點的地方
+          <div className="glass absolute top-0 right-full mr-2 w-56 rounded-2xl p-3 text-slate-100 max-sm:fixed max-sm:inset-x-3 max-sm:top-auto max-sm:bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+var(--flight-h,0px)+1rem)] max-sm:mr-0 max-sm:w-auto">
             <p className="text-sm">點擊地球放置標記</p>
-            <p className="mt-0.5 text-xs text-slate-300">選擇標記顏色</p>
-            <div className="mt-2 grid grid-cols-4 gap-2">
+            <p className="mt-0.5 text-xs text-slate-300">選擇標記顏色；放好一個就會結束</p>
+            <div className="mt-2 grid grid-cols-4 gap-2 max-sm:grid-cols-8">
               {MARKER_COLORS.map((c) => (
                 <button
                   key={c.id}

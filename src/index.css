@@ -23,8 +23,8 @@ body,
 @utility glass {
   /* 白天地圖比較亮：面板背景不透明一點，字才看得清楚；夜景模式見下方 */
   background: rgb(12 18 32 / 0.8);
+  /* 只寫標準寫法，建置時會自動補 -webkit-；兩個都寫的話標準那行會被刪掉，Chrome／Edge 就沒有模糊效果 */
   backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
   border: 1px solid rgb(255 255 255 / 0.1);
   box-shadow:
     0 10px 30px -10px rgb(0 0 0 / 0.6),

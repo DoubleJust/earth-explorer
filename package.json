@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json && vite build",
+    "test": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./tests/register.mjs --test tests/*.test.ts",
+    "build": "npm test && tsc -p tsconfig.json && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -22,13 +22,16 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { ROUTE_COLORS, legSegId, newId, routeSegId, type FlightLeg, type FlightsApi, type Trip } from '../hooks/useFlights';
-import { countryName, parseItinerary, searchAirports, shortCity, type Airport } from '../lib/airports';
+import { countryName, parseItinerary, resolveAirport, searchAirports, shortCity, type Airport } from '../lib/airports';
 import { airlineFromFlight, airlineLogoUrl, type Airline, type AirlineDb } from '../lib/airlines';
 import type { EarthEngine, Marker } from '../lib/engine';
 import { estimateMinutes, fmtDuration } from '../lib/flightStats';
 import { PassportDialog } from './PassportDialog';
 import { LegLookup, LookupKeyBar } from './FlightLookup';
 import { getLookupKey } from '../lib/flightLookup';
+import { cleanFlights, cleanMarkers } from '../lib/records';
+import { corruptCopies } from '../lib/storedValue';
+import { applyCodes, fmtArrive, joinArrive, patchLeg, readDrafts, splitArrive, writeDraft } from '../lib/tripEdit';
 import { distanceKm, fmtKm, fmtMi } from '../lib/flightGeo';
 import type { PlayState } from '../lib/flightManager';
 import type { SegmentInfo } from '../lib/flightSegments';
@@ -105,6 +108,8 @@ function AirportInput({
   const [active, setActive] = useState(0);
   // 清單寬度固定約 280 px：輸入框靠右（例如抵達欄）時改成靠右對齊，避免超出螢幕
   const [alignRight, setAlignRight] = useState(false);
+  const [warning, setWarning] = useState('');
+  useEffect(() => setWarning(''), [value]);
   const wrapRef = useRef<HTMLDivElement>(null);
   const current = value ? airports?.get(value) : undefined;
   const results = useMemo(() => (airports && text ? searchAirports(airports, text) : []), [airports, text]);
@@ -113,7 +118,19 @@ function AirportInput({
     onChange(a.iata);
     setText('');
     setOpen(false);
+    typed.current = '';
     (document.activeElement as HTMLElement | null)?.blur();
+  };
+  // 打了字沒從清單選就離開：認得出來（三碼或城市名）就直接採用，認不出來要說清楚，不能默默丟掉
+  const typed = useRef('');
+  const leave = () => {
+    const t = typed.current.trim();
+    typed.current = '';
+    setOpen(false);
+    if (!t || !airports) return;
+    const a = resolveAirport(airports, t);
+    if (a) onChange(a.iata);
+    else setWarning(`找不到「${t}」${current ? `，維持 ${current.iata}` : '，請從清單選'}`);
   };
 
   const shown = open ? text : current ? `${current.iata} · ${shortCity(current)}` : value;
@@ -124,23 +141,28 @@ function AirportInput({
         value={shown}
         onChange={(e) => {
           setText(e.target.value);
+          typed.current = e.target.value;
           setOpen(true);
           setActive(0);
         }}
         onFocus={() => {
           setText('');
+          setWarning('');
           setOpen(true);
           const r = wrapRef.current?.getBoundingClientRect();
           if (r) setAlignRight(r.left + 280 > window.innerWidth - 8);
         }}
-        onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        onBlur={leave}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') setActive((i) => Math.min(i + 1, results.length - 1));
           else if (e.key === 'ArrowUp') setActive((i) => Math.max(i - 1, 0));
           else if (e.key === 'Enter' && results[active]) {
             e.preventDefault();
             pick(results[active]);
-          } else if (e.key === 'Escape') setOpen(false);
+          } else if (e.key === 'Escape') {
+            typed.current = '';
+            setOpen(false);
+          }
         }}
         placeholder={placeholder}
         aria-label={label}
@@ -152,6 +174,7 @@ function AirportInput({
           compact ? 'py-1 text-xs' : 'py-2 text-sm'
         }`}
       />
+      {warning && <p className="mt-0.5 text-xs text-amber-200">{warning}</p>}
       {open && text && (
         <ul
           className={`glass absolute top-full z-40 mt-1 max-h-64 w-[min(280px,calc(100vw-1.5rem))] overflow-y-auto rounded-xl p-1 shadow-xl ${
@@ -269,7 +292,7 @@ function SegmentDetail({
         {leg?.arrive && (
           <>
             <dt className="text-slate-300">抵達</dt>
-            <dd className="font-mono text-slate-100">{leg.arrive.replace(/\+(\d)$/, '（+$1 天）')}</dd>
+            <dd className="font-mono text-slate-100">{fmtArrive(leg.arrive)}</dd>
           </>
         )}
         {seg.kind === 'trip' && (
@@ -305,6 +328,7 @@ function LegExtras({
   airports,
   airlines,
   onDuration,
+  onArrive,
   field,
   label,
 }: {
@@ -314,6 +338,7 @@ function LegExtras({
   airports: Map<string, Airport> | null;
   airlines: AirlineDb | null;
   onDuration: (min: number | undefined) => void;
+  onArrive: (v: string | undefined) => void;
   field: string;
 }) {
   const airline = airlineFromFlight(airlines, leg.flight);
@@ -325,8 +350,35 @@ function LegExtras({
   const a = airports?.get(leg.from);
   const b = airports?.get(leg.to);
   const est = a && b ? estimateMinutes(distanceKm(a, b)) : null;
+  const arr = splitArrive(leg.arrive);
   return (
     <>
+      <div className="mt-1.5 flex items-center gap-1.5">
+        <span className="shrink-0 text-xs text-slate-300">抵達時間</span>
+        <div className="relative w-28 shrink-0">
+          <input
+            type="time"
+            value={arr.time}
+            onChange={(e) => onArrive(joinArrive(e.target.value, arr.day))}
+            className={`${field} dt-input`}
+            aria-label={`${label}抵達時間`}
+          />
+          {!arr.time && <span className="dt-hint" aria-hidden="true">當地時間</span>}
+        </div>
+        <select
+          value={arr.day}
+          disabled={!arr.time}
+          onChange={(e) => onArrive(joinArrive(arr.time, Number(e.target.value)))}
+          className={`${field.replace('w-full', '')} shrink-0 disabled:opacity-40`}
+          aria-label={`${label}抵達日`}
+        >
+          {[-1, 0, 1, 2].map((d) => (
+            <option key={d} value={d} className="bg-slate-900">
+              {d === 0 ? '當天' : d < 0 ? '前一天' : d === 1 ? '隔天' : '+2 天'}
+            </option>
+          ))}
+        </select>
+      </div>
       <div className="mt-1.5 flex items-center gap-1.5">
         <span className="shrink-0 text-xs text-slate-300">飛行時間</span>
         <input
@@ -380,73 +432,153 @@ function TripEditor({
   usedColors,
   onSave,
   onCancel,
+  onKeptDraft,
 }: {
   airports: Map<string, Airport> | null;
   airlines: AirlineDb | null;
   initial: Trip | null;
   /** 其他航線已經用掉的顏色：新旅行預設挑沒用過的 */
   usedColors: string[];
-  onSave: (t: Trip) => void;
+  /** changed：內容真的有改（沒改就不重播） */
+  onSave: (t: Trip, changed: boolean) => void;
   onCancel: () => void;
+  /** 沒按儲存或取消就離開，內容已留成草稿 */
+  onKeptDraft: () => void;
 }) {
-  const [name, setName] = useState(initial?.name ?? '');
-  const [color, setColor] = useState(
-    () => initial?.color ?? ROUTE_COLORS.find((c) => !usedColors.includes(c)) ?? ROUTE_COLORS[usedColors.length % ROUTE_COLORS.length],
-  );
-  const [legs, setLegs] = useState<FlightLeg[]>(initial?.legs ?? [{ id: newId(), from: '', to: '' }]);
-  const [itinerary, setItinerary] = useState('');
+  const draftId = initial?.id ?? 'new';
+  const [base] = useState(() => ({
+    name: initial?.name ?? '',
+    color: initial?.color ?? ROUTE_COLORS.find((c) => !usedColors.includes(c)) ?? ROUTE_COLORS[usedColors.length % ROUTE_COLORS.length],
+    legs: initial?.legs ?? [{ id: newId(), from: '', to: '' }],
+    itinerary: '',
+  }));
+  const [draft] = useState(() => readDrafts()[draftId]);
+  const [fromDraft, setFromDraft] = useState(!!draft);
+  const start = draft ?? base;
+  const [name, setName] = useState(start.name);
+  const [color, setColor] = useState(start.color);
+  const [legs, setLegs] = useState<FlightLeg[]>(start.legs);
+  const [itinerary, setItinerary] = useState(start.itinerary);
   const [error, setError] = useState('');
-  // 有改過才在離開時確認，避免誤按返回把填好的資料丟掉
-  const [snapshot] = useState(() => JSON.stringify({ name, color, legs }));
-  const dirty = JSON.stringify({ name, color, legs }) !== snapshot;
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+
+  // 有改過才在離開時確認；空字串跟沒填視為一樣
+  const same = (v: unknown) => JSON.stringify(v, (_, x: unknown) => (x === '' ? undefined : x));
+  const dirty = same({ name, color, legs, itinerary }) !== same(base);
+  const closing = useRef(false);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  // 邊改邊留草稿：關掉面板，或手機把 App 從背景清掉，再打開都能接著編輯
+  useEffect(() => {
+    writeDraft(draftId, dirty ? { name, color, legs, itinerary } : null);
+  }, [draftId, dirty, name, color, legs, itinerary]);
+  const keptRef = useRef(onKeptDraft);
+  keptRef.current = onKeptDraft;
+  useEffect(
+    () => () => {
+      if (!closing.current && dirtyRef.current) keptRef.current();
+    },
+    [],
+  );
+  const discardDraft = () => {
+    setName(base.name);
+    setColor(base.color);
+    setLegs(base.legs);
+    setItinerary('');
+    setError('');
+    setFromDraft(false);
+  };
   const cancel = () => {
-    if (!dirty || confirm('放棄這次的變更？')) onCancel();
+    if (dirty && !confirm('放棄這次的變更？')) return;
+    closing.current = true;
+    writeDraft(draftId, null);
+    onCancel();
   };
 
   const [hasLookupKey, setHasLookupKey] = useState(() => !!getLookupKey());
-  const patch = (id: string, p: Partial<FlightLeg>) => setLegs((ls) => ls.map((l) => (l.id === id ? { ...l, ...p } : l)));
+  const patch = (id: string, p: Partial<FlightLeg>) => setLegs((ls) => ls.map((l) => (l.id === id ? patchLeg(l, p) : l)));
 
-  /** 「TPE MNL BNE TPE」→ 三段；已填的航班、日期依順序保留 */
-  const applyItinerary = () => {
-    if (!airports) return;
+  /** 「TPE MNL BNE TPE」→ 三段；回傳新的航段，看不懂或使用者不要就回傳 null */
+  const applyItinerary = (): FlightLeg[] | null => {
+    if (!airports) {
+      setError('機場資料還在載入，請稍等一下再試');
+      return null;
+    }
     const { codes, unknown } = parseItinerary(airports, itinerary);
-    if (unknown.length) return setError(`找不到這些機場或城市：${unknown.join('、')}（可用機場三碼，例如 TPE、NRT）`);
-    if (codes.length < 2) return setError('請輸入至少兩個機場或城市，例如 TPE MNL BNE TPE 或 台北 → 東京');
-    const next = codes.slice(1).map((to, i) => ({ from: codes[i], to }));
-    // 段數變少時，多出來那幾段已填的航班、日期會被丟掉：先確認
-    const lost = legs.slice(next.length).filter((l) => l.flight || l.date || l.time || l.duration);
-    if (lost.length && !confirm(`新行程只有 ${next.length} 段，原本第 ${next.length + 1} 段以後已填的航班與日期會被刪除。要繼續嗎？`)) return;
+    if (unknown.length) {
+      setError(`找不到這些機場或城市：${unknown.join('、')}（可用機場三碼，例如 TPE、NRT）`);
+      return null;
+    }
+    if (codes.length < 2) {
+      setError('請輸入至少兩個機場或城市，例如 TPE MNL BNE TPE 或 台北 → 東京');
+      return null;
+    }
+    const next = applyCodes(legs, codes, newId);
+    if (next.lost.length && !confirm(`新行程和原本的不同，第 ${next.lost.join('、')} 段已填的航班或時間會被清掉。要繼續嗎？`)) return null;
     setError('');
-    setLegs((old) => next.map((n, i) => ({ ...(old[i] ?? { id: newId() }), ...n })));
+    setLegs(next.legs);
+    setItinerary('');
+    return next.legs;
   };
 
   const save = () => {
-    const valid = legs.filter((l) => l.from || l.to);
-    if (!valid.length) return setError('至少要有一段航線');
-    for (const [i, l] of valid.entries()) {
-      if (!airports?.has(l.from) || !airports.has(l.to)) return setError(`第 ${i + 1} 段的出發或抵達機場還沒選`);
-      if (l.from === l.to) return setError(`第 ${i + 1} 段的出發與抵達是同一個機場`);
+    let list = legs;
+    // 快速輸入打好了但沒按「套用」：還沒填任何機場就直接幫忙套用，已經有填就請使用者決定
+    if (itinerary.trim()) {
+      if (legs.some((l) => l.from || l.to)) return setError('「快速輸入」裡的行程還沒套用：請先按「套用」，或把它清空再儲存');
+      const applied = applyItinerary();
+      if (!applied) return;
+      list = applied;
     }
-    onSave({
-      id: initial?.id ?? newId(),
-      name: name.trim() || `${valid[0].from} 旅行`,
-      color,
-      legs: valid.map((l) => ({ ...l, flight: l.flight?.trim().toUpperCase() || undefined })),
-      hidden: initial?.hidden,
-      createdAt: initial?.createdAt ?? Date.now(),
-    });
+    if (list.some((l) => busy[l.id])) return setError('航班還在查詢中，查完再按一次儲存');
+    const used = list.filter((l) => l.from || l.to || l.flight);
+    if (!used.length) return setError('至少要有一段航線');
+    for (const l of used) {
+      const n = list.indexOf(l) + 1;
+      if (!airports?.has(l.from) || !airports.has(l.to)) return setError(`第 ${n} 段的出發或抵達機場還沒選`);
+      if (l.from === l.to) return setError(`第 ${n} 段的出發與抵達是同一個機場`);
+    }
+    closing.current = true;
+    writeDraft(draftId, null);
+    onSave(
+      {
+        ...initial,
+        id: initial?.id ?? newId(),
+        name: name.trim() || `${used[0].from} 旅行`,
+        color,
+        legs: used.map((l) => ({ ...l, flight: l.flight?.trim().toUpperCase() || undefined, date: l.date || undefined, time: l.time || undefined })),
+        hidden: initial?.hidden,
+        createdAt: initial?.createdAt ?? Date.now(),
+      },
+      dirty,
+    );
+  };
+  // iPhone 按按鈕時輸入欄不一定會先失去焦點：先讓正在打的機場欄位生效，再用最新內容儲存
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const submit = () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    window.setTimeout(() => saveRef.current(), 0);
   };
 
   const field = 'w-full rounded-lg bg-white/10 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-cyan-300/60';
 
   return (
-    <div className="space-y-3 px-3 pb-3">
+    <div className="space-y-3 px-3 pt-2 pb-3">
       <div className="flex items-center gap-2">
         <button onClick={cancel} className={iconBtn} aria-label="返回">
           <ArrowLeft className="h-4 w-4" />
         </button>
         <span className="text-sm font-semibold">{initial ? '編輯旅行' : '新增旅行'}</span>
       </div>
+      {fromDraft && (
+        <p className="flex items-center gap-2 rounded-lg bg-cyan-400/10 px-2 py-1.5 text-xs text-cyan-100">
+          <span className="flex-1">已帶回上次還沒儲存的內容</span>
+          <button onClick={discardDraft} className="shrink-0 rounded-md bg-white/10 px-2 py-1 hover:bg-white/20">
+            {initial ? '改回原本內容' : '清空重填'}
+          </button>
+        </p>
+      )}
 
       <input value={name} onChange={(e) => setName(e.target.value)} placeholder="旅行名稱，例如：2024 歐洲自由行" aria-label="旅行名稱" className={`${field} py-2 text-sm`} />
 
@@ -489,7 +621,7 @@ function TripEditor({
             <div className="mb-1.5 flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-300">第 {i + 1} 段</span>
               {legs.length > 1 && (
-                <button onClick={() => setLegs((ls) => ls.filter((x) => x.id !== l.id))} className="text-slate-300 hover:text-red-300" aria-label={`刪除第 ${i + 1} 段`}>
+                <button onClick={() => setLegs((ls) => ls.filter((x) => x.id !== l.id))} className="-my-1.5 -mr-1 grid h-9 w-9 place-items-center rounded-lg text-slate-300 hover:text-red-300" aria-label={`刪除第 ${i + 1} 段`}>
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               )}
@@ -514,13 +646,13 @@ function TripEditor({
                 {!l.time && <span className="dt-hint" aria-hidden="true">起飛時間</span>}
               </div>
             </div>
-            <LegLookup leg={l} hasKey={hasLookupKey} onApply={(p) => patch(l.id, p)} />
+            <LegLookup leg={l} hasKey={hasLookupKey} onApply={(p) => patch(l.id, p)} onBusy={(b) => setBusy((o) => (!!o[l.id] === b ? o : { ...o, [l.id]: b }))} />
             <div className="mt-1.5 flex items-center gap-1.5">
               <AirportInput airports={airports} value={l.from} onChange={(c) => patch(l.id, { from: c })} placeholder="出發" label={`第 ${i + 1} 段出發機場`} compact />
               <Plane className="h-3.5 w-3.5 shrink-0 rotate-45 text-slate-300" />
               <AirportInput airports={airports} value={l.to} onChange={(c) => patch(l.id, { to: c })} placeholder="抵達" label={`第 ${i + 1} 段抵達機場`} compact />
             </div>
-            <LegExtras leg={l} label={`第 ${i + 1} 段`} airports={airports} airlines={airlines} onDuration={(duration) => patch(l.id, { duration })} field={field} />
+            <LegExtras leg={l} label={`第 ${i + 1} 段`} airports={airports} airlines={airlines} onDuration={(duration) => patch(l.id, { duration })} onArrive={(arrive) => patch(l.id, { arrive, auto: l.auto ?? '' })} field={field} />
           </div>
         ))}
         <button
@@ -535,7 +667,7 @@ function TripEditor({
 
       {/* 儲存列固定在捲動區底部，行程很長時不用捲到最下面 */}
       <div className="sticky bottom-0 -mx-3 flex gap-2 bg-slate-900/90 px-3 py-2 backdrop-blur">
-        <button onClick={save} className="flex-1 rounded-lg bg-cyan-400 py-2 text-sm font-semibold text-slate-900 hover:bg-cyan-300">
+        <button onClick={submit} className="flex-1 rounded-lg bg-cyan-400 py-2 text-sm font-semibold text-slate-900 hover:bg-cyan-300">
           儲存航線
         </button>
         <button onClick={cancel} className="rounded-lg bg-white/10 px-4 py-2 text-sm hover:bg-white/20">
@@ -600,11 +732,13 @@ function TripAirlines({ trip, airlines }: { trip: Trip; airlines: AirlineDb | nu
 
 export function FlightPanel(p: Props) {
   const { flights, airports } = p;
-  const [tab, setTab] = useState<'search' | 'trips'>(() => (flights.trips.length && !flights.routes.length ? 'trips' : 'search'));
+  const [tab, setTab] = useState<'search' | 'trips'>(() => ((flights.trips.length && !flights.routes.length) || Object.keys(readDrafts()).length ? 'trips' : 'search'));
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [editing, setEditing] = useState<Trip | 'new' | null>(null);
   const [collapsed, setCollapsed] = useState(false);
+  // 還沒儲存的旅行草稿；離開編輯畫面後重新讀取
+  const drafts = useMemo(() => (editing ? {} : readDrafts()), [editing]);
   const [lastQueue, setLastQueue] = useState<string[]>([]);
   const [passport, setPassport] = useState(false);
   const [tripMenu, setTripMenu] = useState<string | null>(null);
@@ -646,9 +780,18 @@ export function FlightPanel(p: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  /** 備份：所有航線與旅行存成一個 JSON 檔（下載到這台裝置，iPhone 會存到「檔案」App） */
+  /** 之前讀不出來、另外保留的原始內容，一起放進備份 */
+  const savedCorrupt = () => {
+    try {
+      const c = corruptCopies(localStorage);
+      return Object.keys(c).length ? c : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  /** 備份：所有航線、旅行與標記存成一個 JSON 檔（下載到這台裝置，iPhone 會存到「檔案」App） */
   const backup = () => {
-    const payload = { app: 'earth-explorer', kind: 'backup', version: 2, exportedAt: new Date().toISOString(), ...flights.data, markers: p.markers };
+    const payload = { app: 'earth-explorer', kind: 'backup', version: 2, exportedAt: new Date().toISOString(), ...flights.data, markers: p.markers, unreadable: savedCorrupt() };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -667,17 +810,19 @@ export function FlightPanel(p: Props) {
     e.target.value = '';
     if (!file) return;
     try {
-      const d = JSON.parse(await file.text()) as Partial<typeof flights.data> & { kind?: string; markers?: Marker[] };
-      const routes = Array.isArray(d.routes) ? d.routes : [];
-      const trips = Array.isArray(d.trips) ? d.trips : [];
-      const markers = Array.isArray(d.markers) ? d.markers : [];
+      const d = JSON.parse(await file.text()) as { routes?: unknown; trips?: unknown; markers?: unknown };
+      const flightsIn = cleanFlights(d);
+      const markersIn = cleanMarkers(d.markers);
+      const { routes, trips } = flightsIn.value;
+      const markers = markersIn.value;
+      const skipped = flightsIn.dropped + markersIn.dropped;
       if (!routes.length && !trips.length && !markers.length) {
         alert('這個檔案裡沒有航線、旅行或標記資料');
         return;
       }
       if (
         confirm(
-          `從備份還原 ${trips.length} 趟旅行、${routes.length} 條自訂航線、${markers.length} 個標記？\n同一筆資料會以備份檔為準，其他現有資料保留。`,
+          `從備份還原 ${trips.length} 趟旅行、${routes.length} 條自訂航線、${markers.length} 個標記？${skipped ? `\n檔案裡有 ${skipped} 處格式不對，會略過。` : ''}\n同一筆資料會以備份檔為準，其他現有資料保留。`,
         )
       ) {
         flights.importData({ routes, trips });
@@ -756,6 +901,13 @@ export function FlightPanel(p: Props) {
   const current = currentId ? p.segments.find((s) => s.id === currentId) : null;
   const playing = status === 'playing';
 
+  // 手機：開始播放就把面板收成播放列，不然飛機會被面板擋住
+  useEffect(() => {
+    if (playing && !editing && window.matchMedia('(max-width: 639px)').matches) setCollapsed(true);
+    // 只在開始播放的那一刻收起；播放中使用者自己展開就不再收
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing]);
+
   const onPlayPause = () => {
     if (status === 'playing') p.engine.flights.pause();
     else if (status === 'paused') p.engine.flights.resume();
@@ -771,12 +923,14 @@ export function FlightPanel(p: Props) {
         initial={editing === 'new' ? null : editing}
         usedColors={[...flights.routes.map((r) => r.color), ...flights.trips.map((t) => t.color)]}
         onCancel={() => setEditing(null)}
-        onSave={(t) => {
+        onKeptDraft={() => p.notify('還沒儲存的旅行已留成草稿，再打開飛行路線就能接著編輯')}
+        onSave={(t, changed) => {
           flights.saveTrip(t);
           setEditing(null);
           setTab('trips');
-          // 存好後直接播放這趟旅行
-          window.setTimeout(() => playIds(t.legs.map((l) => legSegId(t, l))), 50);
+          // 存好後直接播放這趟旅行；沒改內容就不重播
+          if (!changed) return;
+          window.setTimeout(() => playIds(t.legs.filter((l) => !l.hidden).map((l) => legSegId(t, l))), 50);
         }}
       />
     );
@@ -885,7 +1039,7 @@ export function FlightPanel(p: Props) {
               onClick={() => setEditing('new')}
               className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-400 py-2 text-sm font-semibold text-slate-900 hover:bg-cyan-300"
             >
-              <Plus className="h-4 w-4" /> 新增旅行
+              {drafts.new ? <Pencil className="h-4 w-4" /> : <Plus className="h-4 w-4" />} {drafts.new ? '繼續編輯未儲存的旅行' : '新增旅行'}
             </button>
             <div className="mt-2 grid grid-cols-3 gap-1.5 text-xs">
               <button
@@ -897,7 +1051,8 @@ export function FlightPanel(p: Props) {
               </button>
               <button
                 onClick={backup}
-                disabled={!flights.trips.length && !flights.routes.length}
+                disabled={!flights.trips.length && !flights.routes.length && !p.markers.length}
+                title="備份航線、旅行與標記"
                 className="flex items-center justify-center gap-1 rounded-lg bg-white/10 py-1.5 hover:bg-white/20 disabled:opacity-40"
               >
                 <Download className="h-3.5 w-3.5" /> 備份
@@ -907,6 +1062,7 @@ export function FlightPanel(p: Props) {
               </button>
               <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" onChange={restore} />
             </div>
+            {p.markers.length > 0 && <p className="mt-1.5 px-1 text-xs text-slate-300">備份也包含地圖上的 {p.markers.length} 個標記。</p>}
             {!flights.trips.length && (
               <p className="mt-2 px-1 text-xs text-slate-300">記錄去過的旅行，例如 TPE → MNL → BNE → TPE，每一段都會畫在地球上。資料只存在這台裝置的瀏覽器裡。</p>
             )}
@@ -925,6 +1081,7 @@ export function FlightPanel(p: Props) {
                         </div>
                         <div className="text-xs text-slate-300">
                           {t.legs.length} 段 · {fmtKm(total)}
+                          {drafts[t.id] && <span className="text-amber-200"> · 有未儲存的修改</span>}
                         </div>
                         <TripAirlines trip={t} airlines={p.airlines} />
                       </div>
@@ -967,7 +1124,10 @@ export function FlightPanel(p: Props) {
                             <button
                               onClick={() => {
                                 setTripMenu(null);
-                                if (confirm(`刪除「${t.name}」？此動作無法復原。`)) flights.removeTrip(t.id);
+                                if (confirm(`刪除「${t.name}」？此動作無法復原。`)) {
+                                  flights.removeTrip(t.id);
+                                  writeDraft(t.id, null);
+                                }
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-red-200 hover:bg-red-500/20"
                             >
@@ -1030,13 +1190,15 @@ export function FlightPanel(p: Props) {
       className={`glass absolute z-30 flex flex-col rounded-2xl text-slate-100 sm:inset-x-auto sm:top-[4.75rem] sm:bottom-auto sm:left-4 sm:w-[360px] sm:max-h-[calc(100vh-4.75rem-var(--attrib-h,1.5rem)-var(--status-h,2.5rem)-1.5rem-var(--night-h,0px))] 2xl:max-h-[calc(100vh-9rem)] ${
         editing
           ? // 手機上編輯旅行：整個畫面給編輯器，欄位比較不擠
-            'max-sm:fixed max-sm:inset-0 max-sm:z-40 max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top)] max-sm:pb-[env(safe-area-inset-bottom)]'
+            'max-sm:fixed max-sm:inset-0 max-sm:z-40 max-sm:rounded-none max-sm:bg-slate-950! max-sm:pt-[env(safe-area-inset-top)] max-sm:pb-[env(safe-area-inset-bottom)]'
           : // 手機：最高只長到工具列下方，不蓋住工具列
             'inset-x-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1rem)] max-h-[min(60dvh,calc(100dvh-var(--tool-b,0px)-var(--attrib-h,1.5rem)-var(--status-h,2.5rem)-var(--night-h,0px)-1.75rem))]'
       } ${p.hidden ? 'hidden' : ''}`}
     >
       {p.placeStrip}
-      {/* 標題列＋播放控制 */}
+      {/* 標題列＋播放控制；編輯旅行時不顯示，避免把 ✕ 當成「關閉編輯」而離開，也空出位置給欄位 */}
+      {!editing && (
+      <>
       <div className="flex items-center gap-1 px-3 pt-2.5 pb-2">
         <Plane className="h-4 w-4 text-cyan-300" />
         <span className="flex-1 text-sm font-semibold">飛行路線</span>
@@ -1099,8 +1261,10 @@ export function FlightPanel(p: Props) {
           </button>
         )}
       </div>
+      </>
+      )}
 
-      {!collapsed && (
+      {(!collapsed || editing) && (
         <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
           {p.airportsError && (
             <p className="mx-3 mb-2 rounded-lg bg-red-500/15 px-2 py-1 text-xs text-red-200">機場資料載入失敗，請檢查網路後重新打開此面板。</p>

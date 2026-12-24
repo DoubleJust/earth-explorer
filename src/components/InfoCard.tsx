@@ -1,5 +1,5 @@
 import { ChevronDown, Copy, Loader2, MapPin, MapPinPlus, Navigation, Trash2, X } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { MARKER_COLORS } from '../lib/config';
 import type { GeoPoint, Marker } from '../lib/engine';
 import { fmtDistance, fmtLatLon } from '../lib/format';
@@ -19,7 +19,7 @@ function Shell({ children, onClose, accent }: { children: ReactNode; onClose: ()
       className="glass absolute inset-x-3 bottom-[calc(var(--attrib-h,1.5rem)+var(--status-h,2.5rem)+var(--night-h,0px)+1.25rem)] z-30 max-h-[45vh] overflow-y-auto rounded-2xl p-4 text-slate-100 sm:inset-x-auto sm:top-[4.75rem] sm:bottom-auto sm:left-4 sm:w-[340px] sm:max-h-[calc(100vh-10rem)]"
       style={{ borderTop: `2px solid ${accent}` }}
     >
-      <button onClick={onClose} className="absolute top-3 right-3 text-slate-300 hover:text-white" aria-label="關閉資訊卡">
+      <button onClick={onClose} className="absolute top-1 right-1 grid h-10 w-10 place-items-center rounded-lg text-slate-300 hover:text-white" aria-label="關閉資訊卡">
         <X className="h-4 w-4" />
       </button>
       {children}
@@ -110,11 +110,28 @@ export function MarkerCard({
   const [note, setNote] = useState(marker.note ?? '');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // 地名、備註從外面更新時（例如地名查到了）才帶進來；使用者正在打的那一欄不覆蓋
+  const seen = useRef({ name: marker.name, note: marker.note ?? '' });
   useEffect(() => {
-    setName(marker.name);
-    setNote(marker.note ?? '');
-    setConfirmDelete(false);
-  }, [marker.id, marker.name, marker.note]);
+    const prev = seen.current;
+    seen.current = { name: marker.name, note: marker.note ?? '' };
+    setName((v) => (v === prev.name ? marker.name : v));
+    setNote((v) => (v === prev.note ? (marker.note ?? '') : v));
+  }, [marker.name, marker.note]);
+
+  // 沒有先離開輸入欄就關掉卡片：把打好的字存起來（每個標記各用一張卡片，見 App 的 key）
+  const latest = useRef({ name, note, marker, onUpdate });
+  latest.current = { name, note, marker, onUpdate };
+  useEffect(
+    () => () => {
+      const l = latest.current;
+      const patch: Partial<Marker> = {};
+      if (l.name.trim() && l.name.trim() !== l.marker.name) patch.name = l.name.trim();
+      if (l.note !== (l.marker.note ?? '')) patch.note = l.note;
+      if (Object.keys(patch).length) l.onUpdate(patch);
+    },
+    [],
+  );
 
   return (
     <Shell onClose={onClose} accent={marker.color}>

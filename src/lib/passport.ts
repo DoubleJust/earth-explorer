@@ -104,10 +104,19 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
 
 const ddMMMyy = (d: Date) => `${String(d.getDate()).padStart(2, '0')}${MONTHS[d.getMonth()]}${String(d.getFullYear()).slice(-2)}`;
 
-/** 護照機讀碼風格：左段＋「<」填滿＋右段，共 44 字 */
-function mrz(left: string, right: string, len = 44) {
+/** 護照機讀碼風格：左段＋「<」填滿＋右段 */
+const MRZ_LEN = 50;
+function mrz(left: string, right: string, len = MRZ_LEN) {
   const l = left.slice(0, len - right.length - 1);
   return l + '<'.repeat(len - l.length - right.length) + right;
+}
+/** 第一行：名字太長時縮短名字，日期一定完整；沒有任何日期就不寫 SINCE */
+export function passportLine1(rawName: string, firstDate: string | null | undefined, countries: number) {
+  const name = rawName.toUpperCase().replace(/[^A-Z]+/g, '<').replace(/^<|<$/g, '') || 'TRAVELER';
+  const right = `${countries}COUNTRIES<<<`;
+  const since = firstDate ? `<<SINCE${ddMMMyy(new Date(`${firstDate}T00:00:00`))}` : '';
+  const room = MRZ_LEN - right.length - 1 - 'ALLTIME<<'.length - since.length;
+  return mrz(`ALLTIME<<${name.slice(0, room).replace(/<+$/, '')}${since}`, right);
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -491,9 +500,7 @@ export async function renderPassport(input: PassportInput): Promise<HTMLCanvasEl
   value([[stats.airlines ? String(stats.airlines) : '—', true]], c3, fold + 510, 64);
 
   // 機讀碼風格兩行
-  const name = input.name.toUpperCase().replace(/[^A-Z]+/g, '<').replace(/^<|<$/g, '') || 'TRAVELER';
-  const since = stats.firstDate ? ddMMMyy(new Date(`${stats.firstDate}T00:00:00`)) : ddMMMyy(new Date());
-  const line1 = mrz(`ALLTIME<<${name}<<SINCE${since}`, `${stats.countries.length}COUNTRIES<<<`);
+  const line1 = passportLine1(input.name, stats.firstDate, stats.countries.length);
   const line2 = mrz(`ISSUED${ddMMMyy(new Date())}<<${stats.home}`, 'EARTHEXPLORER');
   ctx.fillStyle = '#111827';
   let fs = 34;

@@ -7,8 +7,8 @@
  * 請求會轉回主執行緒，由這裡直接查快取、沒有才上網抓並存起來，任何瀏覽器都適用。
  */
 import { addProtocol, type RequestParameters } from 'maplibre-gl';
+import { TILE_CACHE as CACHE_NAME } from './storageInfo';
 
-const CACHE_NAME = 'tiles-v2';
 /** 約 100–200 MB 以內；超過就刪最舊的 */
 const MAX_ENTRIES = 4000;
 const PREFIX = 'cached://';
@@ -81,17 +81,4 @@ export function registerTileCache() {
 /** 舊版 service worker 用的圖磚快取，改版後不再使用 */
 export function dropLegacyCache() {
   if (hasCacheApi()) caches.delete('tiles-v1').catch(() => {});
-}
-
-/** 本機儲存狀態（顯示在圖層選單底部，方便確認瀏覽器有沒有把資料留住） */
-export async function storageStatus() {
-  let tiles = 0;
-  try {
-    if (hasCacheApi()) tiles = (await (await caches.open(CACHE_NAME)).keys()).length;
-  } catch {
-    /* 略過 */
-  }
-  const persisted = (await navigator.storage?.persisted?.().catch(() => false)) ?? false;
-  const est = await navigator.storage?.estimate?.().catch(() => undefined);
-  return { tiles, persisted, mb: est?.usage ? Math.round(est.usage / 1048576) : 0 };
 }
