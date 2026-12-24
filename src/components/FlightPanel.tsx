@@ -494,12 +494,8 @@ function TripEditor({
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-1.5">
-              <AirportInput airports={airports} value={l.from} onChange={(c) => patch(l.id, { from: c })} placeholder="出發" label={`第 ${i + 1} 段出發機場`} compact />
-              <Plane className="h-3.5 w-3.5 shrink-0 rotate-45 text-slate-300" />
-              <AirportInput airports={airports} value={l.to} onChange={(c) => patch(l.id, { to: c })} placeholder="抵達" label={`第 ${i + 1} 段抵達機場`} compact />
-            </div>
-            <div className="mt-1.5 grid grid-cols-[1fr_1.2fr_0.9fr] gap-1.5">
+            {/* 先填航班編號與日期：有設定金鑰時會自動帶入下面的機場與時間 */}
+            <div className="grid grid-cols-[1fr_1.2fr_0.9fr] gap-1.5">
               <input
                 value={l.flight ?? ''}
                 onChange={(e) => patch(l.id, { flight: e.target.value.toUpperCase() })}
@@ -512,6 +508,11 @@ function TripEditor({
               <input type="time" value={l.time ?? ''} onChange={(e) => patch(l.id, { time: e.target.value })} className={field} aria-label={`第 ${i + 1} 段起飛時間`} title="起飛時間" />
             </div>
             <LegLookup leg={l} hasKey={hasLookupKey} onApply={(p) => patch(l.id, p)} />
+            <div className="mt-1.5 flex items-center gap-1.5">
+              <AirportInput airports={airports} value={l.from} onChange={(c) => patch(l.id, { from: c })} placeholder="出發" label={`第 ${i + 1} 段出發機場`} compact />
+              <Plane className="h-3.5 w-3.5 shrink-0 rotate-45 text-slate-300" />
+              <AirportInput airports={airports} value={l.to} onChange={(c) => patch(l.id, { to: c })} placeholder="抵達" label={`第 ${i + 1} 段抵達機場`} compact />
+            </div>
             <LegExtras leg={l} label={`第 ${i + 1} 段`} airports={airports} airlines={airlines} onDuration={(duration) => patch(l.id, { duration })} field={field} />
           </div>
         ))}
